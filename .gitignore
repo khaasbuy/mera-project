@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+US_PRINTINGS_ERP_PORTABLE/
+US_PRINTINGS_ERP_PORTABLE.zip
+US_PRINTINGS_ERP_INSTALLER/
+US_PRINTINGS_ERP_PORTABLE_BUILD/
+desktop/node_modules/
+desktop/stage/
+desktop/.cache/

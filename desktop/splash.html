@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+    />
+    <title>US PRINTING PRESS ERP</title>
+    <style>
+      :root {
+        --navy-void: #040a18;
+        --navy-deep: #071229;
+        --navy-mid: #0f1f44;
+        --electric-blue: #2563eb;
+        --royal-blue: #1d4ed8;
+        --cyan-glow: #06b6d4;
+        --cyan-soft: #38bdf8;
+        --glass-border: rgba(96, 165, 250, 0.24);
+        --text-primary: #f8fafc;
+        --text-secondary: #cbd5e1;
+        --text-muted: #8ea3c2;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+        color: var(--text-primary);
+        user-select: none;
+        -webkit-app-region: drag;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Root glassmorphism container */
+      .stage {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        border-radius: 18px;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: clamp(28px, 5vw, 38px) clamp(30px, 6vw, 48px) clamp(20px, 4vw, 28px);
+        background:
+          radial-gradient(ellipse 85% 65% at 50% -8%, rgba(37, 99, 235, 0.34), transparent 65%),
+          radial-gradient(ellipse 65% 55% at 92% 96%, rgba(6, 182, 212, 0.22), transparent 60%),
+          radial-gradient(ellipse 55% 50% at 8% 85%, rgba(29, 78, 216, 0.24), transparent 62%),
+          linear-gradient(160deg, #0b1836 0%, #061024 54%, #030816 100%);
+        border: 1px solid var(--glass-border);
+        box-shadow:
+          0 28px 80px rgba(2, 6, 20, 0.78),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          inset 0 -1px 0 rgba(56, 189, 248, 0.12);
+        opacity: 0;
+        transform: scale(0.985);
+        animation: stageEnter 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        transition: opacity 280ms cubic-bezier(0.4, 0, 0.2, 1), transform 280ms cubic-bezier(0.4, 0, 0.2, 1);
+      }
+
+      .stage.is-closing {
+        opacity: 0;
+        transform: scale(1.015);
+      }
+
+      /* Animated flowing ambient aurora orbs (compositor-only GPU transforms) */
+      .aurora {
+        position: absolute;
+        inset: -25%;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .aurora-orb {
+        position: absolute;
+        border-radius: 50%;
+        will-change: transform, opacity;
+      }
+
+      .orb-blue {
+        width: 340px;
+        height: 340px;
+        left: -60px;
+        top: -90px;
+        background: radial-gradient(circle, rgba(37, 99, 235, 0.34) 0%, rgba(29, 78, 216, 0.08) 52%, transparent 72%);
+        animation: driftBlue 12s ease-in-out infinite alternate;
+      }
+
+      .orb-cyan {
+        width: 320px;
+        height: 320px;
+        right: -50px;
+        bottom: -95px;
+        background: radial-gradient(circle, rgba(6, 182, 212, 0.28) 0%, rgba(56, 189, 248, 0.07) 52%, transparent 72%);
+        animation: driftCyan 14s ease-in-out infinite alternate;
+      }
+
+      /* Flowing layered gradient waves along lower horizon */
+      .waves {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 52%;
+        pointer-events: none;
+        overflow: hidden;
+        opacity: 0;
+        animation: fadeIn 750ms ease 120ms forwards;
+      }
+
+      .wave-track {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        width: 200%;
+        height: 100%;
+        will-change: transform;
+      }
+
+      .wave-track-a {
+        animation: waveFlowA 18s linear infinite;
+      }
+
+      .wave-track-b {
+        animation: waveFlowB 26s linear infinite reverse;
+        opacity: 0.72;
+      }
+
+      .wave-track svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      /* Subtle fine geometric grid behind logo */
+      .micro-grid {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+          linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+        background-size: 36px 36px;
+        mask-image: radial-gradient(ellipse 60% 55% at 50% 42%, black 10%, transparent 74%);
+      }
+
+      /* Top luminous specular edge line */
+      .specular-top {
+        position: absolute;
+        top: 0;
+        left: 28px;
+        right: 28px;
+        height: 1.5px;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          rgba(59, 130, 246, 0.55) 28%,
+          rgba(56, 189, 248, 0.95) 50%,
+          rgba(59, 130, 246, 0.55) 72%,
+          transparent 100%
+        );
+        opacity: 0.88;
+      }
+
+      /* Center brand hero lockup */
+      .hero {
+        position: relative;
+        z-index: 2;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding-top: 6px;
+      }
+
+      .logo-stage {
+        position: relative;
+        width: 118px;
+        height: 118px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 22px;
+      }
+
+      /* Soft animated glowing aura behind the original US monogram */
+      .logo-aura {
+        position: absolute;
+        inset: -26px;
+        border-radius: 50%;
+        background: radial-gradient(
+          circle,
+          rgba(56, 189, 248, 0.42) 0%,
+          rgba(37, 99, 235, 0.28) 38%,
+          rgba(6, 182, 212, 0.08) 62%,
+          transparent 75%
+        );
+        opacity: 0;
+        transform: scale(0.72);
+        animation:
+          auraBloom 680ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards,
+          auraBreathe 4.2s ease-in-out 900ms infinite;
+        will-change: transform, opacity;
+      }
+
+      /* Precision glass orbital ring */
+      .logo-ring {
+        position: absolute;
+        inset: -7px;
+        border-radius: 26px;
+        border: 1px solid rgba(56, 189, 248, 0.26);
+        background: linear-gradient(145deg, rgba(255, 255, 255, 0.08), rgba(14, 30, 68, 0.22));
+        box-shadow:
+          0 0 28px rgba(37, 99, 235, 0.22),
+          inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        opacity: 0;
+        transform: scale(0.86);
+        animation: logoZoom 640ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+      }
+
+      /* Clean glass pedestal frame preserving exact original US monogram proportions */
+      .logo-pedestal {
+        position: relative;
+        width: 96px;
+        height: 96px;
+        border-radius: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255, 255, 255, 0.05);
+        box-shadow:
+          0 16px 38px rgba(2, 6, 20, 0.62),
+          0 0 24px rgba(56, 189, 248, 0.22);
+        opacity: 0;
+        transform: scale(0.82);
+        animation: logoZoom 620ms cubic-bezier(0.16, 1, 0.3, 1) 220ms forwards;
+        will-change: transform, opacity;
+      }
+
+      .logo-img {
+        width: 92px;
+        height: 92px;
+        object-fit: contain;
+        border-radius: 18px;
+        display: block;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(20px, 3.6vw, 24px);
+        font-weight: 700;
+        letter-spacing: 0.11em;
+        line-height: 1.25;
+        background: linear-gradient(180deg, #ffffff 0%, #e0f2fe 78%, #93c5fd 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        opacity: 0;
+        transform: translateY(10px);
+        animation: textRise 520ms cubic-bezier(0.16, 1, 0.3, 1) 360ms forwards;
+      }
+
+      .subtitle {
+        margin: 8px 0 0;
+        font-size: 13px;
+        font-weight: 400;
+        letter-spacing: 0.045em;
+        color: var(--text-secondary);
+        opacity: 0;
+        transform: translateY(8px);
+        animation: textRise 520ms cubic-bezier(0.16, 1, 0.3, 1) 460ms forwards;
+      }
+
+      .hairline {
+        width: 64px;
+        height: 1.5px;
+        margin: 18px auto 0;
+        border-radius: 999px;
+        background: linear-gradient(90deg, transparent, #38bdf8, #2563eb, transparent);
+        opacity: 0;
+        transform: scaleX(0.5);
+        animation: lineExpand 480ms cubic-bezier(0.16, 1, 0.3, 1) 520ms forwards;
+      }
+
+      /* Bottom progress & real status console */
+      .loader-dock {
+        position: relative;
+        z-index: 2;
+        padding-top: 10px;
+        opacity: 0;
+        transform: translateY(8px);
+        animation: textRise 460ms cubic-bezier(0.16, 1, 0.3, 1) 540ms forwards;
+      }
+
+      .status-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 9px;
+        font-size: 12px;
+      }
+
+      .status-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        color: #dbeafe;
+        font-weight: 500;
+        letter-spacing: 0.015em;
+      }
+
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #38bdf8;
+        box-shadow: 0 0 10px rgba(56, 189, 248, 0.9);
+        flex-shrink: 0;
+        animation: dotPulse 1.6s ease-in-out infinite;
+      }
+
+      .status-dot.is-ready {
+        background: #22c55e;
+        box-shadow: 0 0 10px rgba(34, 197, 94, 0.85);
+        animation: none;
+      }
+
+      .status-dot.is-error {
+        background: #ef4444;
+        box-shadow: 0 0 10px rgba(239, 68, 68, 0.85);
+        animation: none;
+      }
+
+      #status-text {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #progress-pct {
+        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #7dd3fc;
+        letter-spacing: 0.04em;
+        flex-shrink: 0;
+      }
+
+      /* Thin premium blue-to-cyan gradient progress track */
+      .progress-track {
+        position: relative;
+        width: 100%;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.16);
+        overflow: hidden;
+        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+      }
+
+      .progress-fill {
+        position: relative;
+        height: 100%;
+        width: 12%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #1d4ed8 0%, #2563eb 42%, #06b6d4 78%, #67e8f9 100%);
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
+        transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+        overflow: hidden;
+        will-change: width;
+      }
+
+      .progress-fill::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          rgba(255, 255, 255, 0.55) 50%,
+          transparent 100%
+        );
+        animation: barSheen 1.6s ease-in-out infinite;
+        will-change: transform;
+      }
+
+      .progress-fill.is-ready {
+        background: linear-gradient(90deg, #1d4ed8 0%, #06b6d4 60%, #22c55e 100%);
+        box-shadow: 0 0 14px rgba(34, 197, 94, 0.55);
+      }
+
+      .progress-fill.is-error {
+        background: linear-gradient(90deg, #b91c1c, #ef4444);
+        box-shadow: 0 0 12px rgba(239, 68, 68, 0.5);
+      }
+
+      .progress-fill.is-ready::after,
+      .progress-fill.is-error::after {
+        display: none;
+      }
+
+      /* Error recovery panel */
+      .error-panel {
+        display: none;
+        margin-top: 14px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: rgba(127, 29, 29, 0.34);
+        border: 1px solid rgba(248, 113, 113, 0.42);
+        backdrop-filter: blur(8px);
+        text-align: left;
+        -webkit-app-region: no-drag;
+      }
+
+      .error-panel.is-visible {
+        display: block;
+      }
+
+      .error-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #ffffff;
+        margin-bottom: 4px;
+      }
+
+      .error-message {
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: #fecaca;
+        max-height: 58px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .error-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 10px;
+      }
+
+      .btn {
+        appearance: none;
+        border: 1px solid rgba(148, 163, 184, 0.32);
+        background: rgba(7, 18, 41, 0.85);
+        color: #e2e8f0;
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 600;
+        padding: 6px 12px;
+        border-radius: 7px;
+        cursor: pointer;
+        transition: background 150ms ease, border-color 150ms ease;
+      }
+
+      .btn:hover {
+        background: rgba(30, 58, 138, 0.88);
+        border-color: rgba(125, 211, 252, 0.58);
+      }
+
+      .btn-primary {
+        background: linear-gradient(90deg, #1d4ed8, #0284c7);
+        border-color: rgba(56, 189, 248, 0.6);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: linear-gradient(90deg, #2563eb, #0ea5e9);
+      }
+
+      .footer {
+        margin-top: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--text-muted);
+        letter-spacing: 0.03em;
+      }
+
+      /* Keyframes (compositor-only: transform + opacity) */
+      @keyframes stageEnter {
+        to {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      @keyframes fadeIn {
+        to {
+          opacity: 1;
+        }
+      }
+
+      @keyframes auraBloom {
+        to {
+          opacity: 0.88;
+          transform: scale(1);
+        }
+      }
+
+      @keyframes auraBreathe {
+        0%,
+        100% {
+          opacity: 0.72;
+          transform: scale(0.96);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.08);
+        }
+      }
+
+      @keyframes logoZoom {
+        to {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      @keyframes textRise {
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @keyframes lineExpand {
+        to {
+          opacity: 1;
+          transform: scaleX(1);
+        }
+      }
+
+      @keyframes driftBlue {
+        from {
+          transform: translate3d(0, 0, 0) scale(1);
+        }
+        to {
+          transform: translate3d(64px, 34px, 0) scale(1.12);
+        }
+      }
+
+      @keyframes driftCyan {
+        from {
+          transform: translate3d(0, 0, 0) scale(1);
+        }
+        to {
+          transform: translate3d(-58px, -30px, 0) scale(1.1);
+        }
+      }
+
+      @keyframes waveFlowA {
+        from {
+          transform: translate3d(0, 0, 0);
+        }
+        to {
+          transform: translate3d(-50%, 0, 0);
+        }
+      }
+
+      @keyframes waveFlowB {
+        from {
+          transform: translate3d(0, 0, 0);
+        }
+        to {
+          transform: translate3d(-50%, 0, 0);
+        }
+      }
+
+      @keyframes dotPulse {
+        0%,
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.55;
+          transform: scale(0.84);
+        }
+      }
+
+      @keyframes barSheen {
+        from {
+          transform: translate3d(-110%, 0, 0);
+        }
+        to {
+          transform: translate3d(140%, 0, 0);
+        }
+      }
+
+      /* Full reduced-motion accessibility compliance */
+      @media (prefers-reduced-motion: reduce) {
+        .stage,
+        .aurora-orb,
+        .waves,
+        .wave-track,
+        .logo-aura,
+        .logo-ring,
+        .logo-pedestal,
+        h1,
+        .subtitle,
+        .hairline,
+        .loader-dock,
+        .status-dot,
+        .progress-fill::after {
+          animation: none !important;
+          transition: none !important;
+          opacity: 1 !important;
+          transform: none !important;
+        }
+        .progress-fill::after {
+          display: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage" class="stage">
+      <div class="aurora" aria-hidden="true">
+        <div class="aurora-orb orb-blue"></div>
+        <div class="aurora-orb orb-cyan"></div>
+      </div>
+
+      <div class="waves" aria-hidden="true">
+        <div class="wave-track wave-track-a">
+          <svg viewBox="0 0 1200 220" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="waveGradA" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="rgba(29, 78, 216, 0.22)" />
+                <stop offset="25%" stop-color="rgba(6, 182, 212, 0.16)" />
+                <stop offset="50%" stop-color="rgba(29, 78, 216, 0.22)" />
+                <stop offset="75%" stop-color="rgba(56, 189, 248, 0.15)" />
+                <stop offset="100%" stop-color="rgba(29, 78, 216, 0.22)" />
+              </linearGradient>
+            </defs>
+            <path
+              fill="url(#waveGradA)"
+              d="M0,130 C150,75 300,175 450,120 C525,92 565,112 600,130 C750,75 900,175 1050,120 C1125,92 1165,112 1200,130 L1200,220 L0,220 Z"
+            />
+          </svg>
+        </div>
+        <div class="wave-track wave-track-b">
+          <svg viewBox="0 0 1200 220" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="waveGradB" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="rgba(56, 189, 248, 0.12)" />
+                <stop offset="30%" stop-color="rgba(37, 99, 235, 0.18)" />
+                <stop offset="50%" stop-color="rgba(56, 189, 248, 0.12)" />
+                <stop offset="80%" stop-color="rgba(6, 182, 212, 0.16)" />
+                <stop offset="100%" stop-color="rgba(56, 189, 248, 0.12)" />
+              </linearGradient>
+            </defs>
+            <path
+              fill="url(#waveGradB)"
+              d="M0,158 C180,108 320,192 480,148 C540,132 572,146 600,158 C780,108 920,192 1080,148 C1140,132 1172,146 1200,158 L1200,220 L0,220 Z"
+            />
+          </svg>
+        </div>
+      </div>
+
+      <div class="micro-grid" aria-hidden="true"></div>
+      <div class="specular-top" aria-hidden="true"></div>
+
+      <main class="hero">
+        <div class="logo-stage">
+          <div class="logo-aura" aria-hidden="true"></div>
+          <div class="logo-ring" aria-hidden="true"></div>
+          <div class="logo-pedestal">
+            <img
+              src="assets/icon.png"
+              alt="US Printings Monogram Logo"
+              class="logo-img"
+              draggable="false"
+            />
+          </div>
+        </div>
+
+        <h1>US PRINTING PRESS ERP</h1>
+        <p class="subtitle">Professional Printing Management System</p>
+        <div class="hairline" aria-hidden="true"></div>
+      </main>
+
+      <section class="loader-dock">
+        <div class="status-row">
+          <div class="status-left">
+            <span id="status-dot" class="status-dot"></span>
+            <span id="status-text">Initializing Application</span>
+          </div>
+          <span id="progress-pct">12%</span>
+        </div>
+
+        <div
+          id="progress-track"
+          class="progress-track"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="12"
+        >
+          <div id="progress-fill" class="progress-fill" style="width: 12%"></div>
+        </div>
+
+        <div id="error-panel" class="error-panel" role="alert">
+          <div class="error-title" id="error-title">Startup Error</div>
+          <div class="error-message" id="error-message"></div>
+          <div class="error-actions">
+            <button type="button" class="btn" id="btn-open-log">Open Log</button>
+            <button type="button" class="btn" id="btn-quit">Close</button>
+            <button type="button" class="btn btn-primary" id="btn-retry">Retry</button>
+          </div>
+        </div>
+
+        <div class="footer">
+          <span id="version-label">Version 3.0.0</span>
+          <span id="detail-label">Secure Local SQLite Engine</span>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      (function () {
+        var stage = document.getElementById('stage');
+        var statusText = document.getElementById('status-text');
+        var progressPct = document.getElementById('progress-pct');
+        var progressFill = document.getElementById('progress-fill');
+        var progressTrack = document.getElementById('progress-track');
+        var statusDot = document.getElementById('status-dot');
+        var versionLabel = document.getElementById('version-label');
+        var detailLabel = document.getElementById('detail-label');
+        var errorPanel = document.getElementById('error-panel');
+        var errorTitle = document.getElementById('error-title');
+        var errorMessage = document.getElementById('error-message');
+        var btnRetry = document.getElementById('btn-retry');
+        var btnOpenLog = document.getElementById('btn-open-log');
+        var btnQuit = document.getElementById('btn-quit');
+
+        function applyStatus(payload) {
+          if (!payload) return;
+          var pct = Math.max(0, Math.min(100, Math.round(Number(payload.percent || 0))));
+          if (payload.message) statusText.textContent = String(payload.message);
+          if (payload.detail) detailLabel.textContent = String(payload.detail);
+          if (payload.version) versionLabel.textContent = 'Version ' + String(payload.version);
+          progressPct.textContent = pct + '%';
+          progressFill.style.width = pct + '%';
+          if (progressTrack) progressTrack.setAttribute('aria-valuenow', String(pct));
+
+          statusDot.classList.remove('is-ready', 'is-error');
+          progressFill.classList.remove('is-ready', 'is-error');
+          errorPanel.classList.remove('is-visible');
+
+          if (payload.state === 'ready') {
+            statusDot.classList.add('is-ready');
+            progressFill.classList.add('is-ready');
+          } else if (payload.state === 'error') {
+            statusDot.classList.add('is-error');
+            progressFill.classList.add('is-error');
+            errorTitle.textContent = payload.errorTitle || 'Startup Failed';
+            errorMessage.textContent = payload.errorDetail || 'Unable to start the local ERP service.';
+            errorPanel.classList.add('is-visible');
+            btnOpenLog.style.display = payload.hasLog ? 'inline-block' : 'none';
+          }
+        }
+
+        if (window.usPrintingsSplash) {
+          window.usPrintingsSplash.onStatus(applyStatus);
+          window.usPrintingsSplash.onFadeOut(function () {
+            stage.classList.add('is-closing');
+          });
+        }
+
+        btnRetry.addEventListener('click', function () {
+          if (window.usPrintingsSplash) window.usPrintingsSplash.retry();
+        });
+        btnOpenLog.addEventListener('click', function () {
+          if (window.usPrintingsSplash) window.usPrintingsSplash.openLog();
+        });
+        btnQuit.addEventListener('click', function () {
+          if (window.usPrintingsSplash) window.usPrintingsSplash.quit();
+        });
+      })();
+    </script>
+  </body>
+</html>

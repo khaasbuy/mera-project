@@ -1,0 +1,870 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   CENTRALIZED THEME VARIABLES
+   Palette: Premium Blue + White + Dark Navy
+   Edit these custom properties to re-theme the entire ERP application.
+   ========================================================================== */
+:root {
+  --theme-primary: #1D4ED8;
+  --theme-primary-hover: #1E40AF;
+  --theme-navy: #172554;
+  --theme-navy-hover: #1E3A8A;
+  --theme-navy-deep: #0F1A3C;
+  --theme-navy-footer: #111D44;
+  --theme-secondary: #3B82F6;
+  --theme-accent: #60A5FA;
+  --theme-light: #DBEAFE;
+  --theme-soft: #EFF6FF;
+
+  --theme-bg: #F8FAFC;
+  --theme-card: #FFFFFF;
+  --theme-card-muted: #F1F5F9;
+  --theme-border: #E2E8F0;
+  --theme-border-strong: #CBD5E1;
+  --theme-text: #1E293B;
+  --theme-text-muted: #475569;
+  --theme-text-subtle: #64748B;
+  --theme-sidebar: #172554;
+}
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Centralized brand tokens */
+  --color-brand-950: #0F1A3C;
+  --color-brand-900: #172554;
+  --color-brand-800: #1E3A8A;
+  --color-brand-700: #1E40AF;
+  --color-brand-600: #1D4ED8;
+  --color-brand-500: #3B82F6;
+  --color-brand-400: #60A5FA;
+  --color-brand-300: #93C5FD;
+  --color-brand-100: #DBEAFE;
+  --color-brand-50: #EFF6FF;
+
+  /* Semantic neutral tokens */
+  --color-canvas: var(--theme-bg);
+  --color-surface: var(--theme-card);
+  --color-surface-muted: var(--theme-card-muted);
+  --color-line: var(--theme-border);
+  --color-line-strong: var(--theme-border-strong);
+  --color-ink: var(--theme-text);
+  --color-ink-muted: var(--theme-text-muted);
+  --color-ink-subtle: var(--theme-text-subtle);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--theme-bg);
+    color: var(--theme-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    color-scheme: light;
+  }
+
+  html.dark {
+    --theme-bg: #0B1220;
+    --theme-card: #111C33;
+    --theme-card-muted: #162440;
+    --theme-border: #223559;
+    --theme-border-strong: #2E4673;
+    --theme-text: #F1F5F9;
+    --theme-text-muted: #CBD5E1;
+    --theme-text-subtle: #94A3B8;
+    --theme-sidebar: #172554;
+
+    --color-canvas: var(--theme-bg);
+    --color-surface: var(--theme-card);
+    --color-surface-muted: var(--theme-card-muted);
+    --color-line: var(--theme-border);
+    --color-line-strong: var(--theme-border-strong);
+    --color-ink: var(--theme-text);
+    --color-ink-muted: var(--theme-text-muted);
+    --color-ink-subtle: var(--theme-text-subtle);
+    background-color: var(--theme-bg);
+    color: var(--theme-text);
+    color-scheme: dark;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: var(--theme-bg);
+    color: var(--theme-text);
+  }
+
+  /* Consistent accessible keyboard focus rings across all interactive controls */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--theme-secondary);
+    outline-offset: 1px;
+  }
+
+  button,
+  a,
+  select {
+    touch-action: manipulation;
+  }
+
+  /* Keep numeric data cleanly aligned in tables, cards, and forms */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Smooth form control transitions */
+  input[type="text"],
+  input[type="search"],
+  input[type="email"],
+  input[type="password"],
+  input[type="number"],
+  input[type="date"],
+  input[type="tel"],
+  select,
+  textarea {
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+  }
+
+  /* Smooth subtle table row hover */
+  table tbody tr {
+    transition: background-color 120ms ease;
+  }
+}
+
+/* Reusable semantic card surface */
+.erp-card {
+  background-color: var(--theme-card);
+  border: 1px solid var(--theme-border);
+  border-radius: 0.75rem;
+  box-shadow: 0 1px 2px rgba(23, 37, 84, 0.045), 0 1px 1px rgba(23, 37, 84, 0.02);
+}
+
+html.dark .erp-card {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* Screen-only enterprise UI harmonization across all ERP modules (preserves exact palette & print fidelity) */
+@layer components {
+  @media screen {
+    /* Crisp subtle elevation & hairline precision on module cards/panels */
+    .erp-workspace .bg-white.border.rounded-xl,
+    .erp-workspace .bg-white.border.rounded-2xl {
+      box-shadow: 0 1px 2px rgba(23, 37, 84, 0.045);
+    }
+
+    /* Refined enterprise heading balance & crispness */
+    .erp-workspace h2 {
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+    }
+
+    /* Elevated enterprise data tables across all modules */
+    .erp-workspace table {
+      border-collapse: collapse;
+      font-feature-settings: "tnum" 1;
+    }
+
+    .erp-workspace table thead th {
+      font-size: 0.735rem;
+      font-weight: 600;
+      letter-spacing: 0.025em;
+      color: var(--theme-text-muted);
+      border-bottom-color: var(--theme-border);
+      white-space: nowrap;
+    }
+
+    .erp-workspace table tbody td {
+      vertical-align: middle;
+    }
+
+    .erp-workspace table tbody tr {
+      transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .erp-workspace table tbody tr:hover {
+      background-color: rgba(29, 78, 216, 0.03);
+    }
+
+    html.dark .erp-workspace table tbody tr:hover {
+      background-color: #162440;
+    }
+
+    /* Crisp, comfortable enterprise form controls across all modules */
+    .erp-workspace input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+    .erp-workspace select,
+    .erp-workspace textarea {
+      border-color: var(--theme-border);
+      box-shadow: 0 1px 2px rgba(23, 37, 84, 0.025);
+    }
+
+    .erp-workspace input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):hover:not(:disabled):not(:focus),
+    .erp-workspace select:hover:not(:disabled):not(:focus),
+    .erp-workspace textarea:hover:not(:disabled):not(:focus) {
+      border-color: var(--theme-border-strong);
+    }
+
+    .erp-workspace input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):focus,
+    .erp-workspace select:focus,
+    .erp-workspace textarea:focus {
+      outline: none;
+      border-color: var(--theme-primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+
+    .erp-workspace input:disabled,
+    .erp-workspace select:disabled,
+    .erp-workspace textarea:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    /* Consistent crisp press transition on buttons */
+    .erp-workspace button {
+      transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+        border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+        color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+        box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
+        transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .erp-workspace button:active:not(:disabled) {
+      transform: translateY(0.5px);
+    }
+
+    /* Crisp table header background in light mode */
+    .erp-workspace table thead tr {
+      background-color: #F8FAFC;
+    }
+  }
+}
+
+/* Screen-only Dark Mode harmonization for module cards, tables, and form fields inside the workspace.
+   Explicitly scoped outside @media print so invoices and 80mm thermal slips stay crisp for printing. */
+@media screen {
+  html.dark .erp-workspace .bg-white {
+    background-color: var(--theme-card);
+  }
+
+  html.dark .erp-workspace .bg-slate-50,
+  html.dark .erp-workspace .bg-slate-50\/90,
+  html.dark .erp-workspace .bg-slate-50\/80,
+  html.dark .erp-workspace .bg-slate-50\/70,
+  html.dark .erp-workspace .bg-slate-50\/60,
+  html.dark .erp-workspace .bg-slate-50\/50,
+  html.dark .erp-workspace .bg-\[\#F8FAFC\] {
+    background-color: var(--theme-card-muted);
+  }
+
+  html.dark .erp-workspace .bg-slate-100,
+  html.dark .erp-workspace .bg-slate-100\/80,
+  html.dark .erp-workspace .bg-slate-100\/70 {
+    background-color: #1B2D4E;
+  }
+
+  html.dark .erp-workspace .bg-blue-50,
+  html.dark .erp-workspace .bg-blue-50\/70,
+  html.dark .erp-workspace .bg-blue-50\/60,
+  html.dark .erp-workspace .bg-blue-50\/50,
+  html.dark .erp-workspace .bg-blue-50\/40 {
+    background-color: rgba(59, 130, 246, 0.16);
+  }
+
+  html.dark .erp-workspace .bg-blue-100,
+  html.dark .erp-workspace .bg-\[\#DBEAFE\] {
+    background-color: rgba(59, 130, 246, 0.24);
+  }
+
+  html.dark .erp-workspace .bg-emerald-50,
+  html.dark .erp-workspace .bg-emerald-50\/60,
+  html.dark .erp-workspace .bg-emerald-50\/50 {
+    background-color: rgba(22, 163, 74, 0.15);
+  }
+
+  html.dark .erp-workspace .bg-amber-50,
+  html.dark .erp-workspace .bg-amber-50\/60,
+  html.dark .erp-workspace .bg-orange-50 {
+    background-color: rgba(234, 88, 12, 0.15);
+  }
+
+  html.dark .erp-workspace .bg-rose-50,
+  html.dark .erp-workspace .bg-rose-50\/60,
+  html.dark .erp-workspace .bg-red-50 {
+    background-color: rgba(225, 29, 72, 0.15);
+  }
+
+  html.dark .erp-workspace .border-slate-100,
+  html.dark .erp-workspace .border-slate-200,
+  html.dark .erp-workspace .border-slate-200\/90,
+  html.dark .erp-workspace .border-slate-200\/80,
+  html.dark .erp-workspace .border-slate-200\/70,
+  html.dark .erp-workspace .border-slate-300 {
+    border-color: var(--theme-border);
+  }
+
+  html.dark .erp-workspace .border-blue-100,
+  html.dark .erp-workspace .border-blue-200,
+  html.dark .erp-workspace .border-blue-300 {
+    border-color: rgba(96, 165, 250, 0.35);
+  }
+
+  html.dark .erp-workspace .border-emerald-200 {
+    border-color: rgba(52, 211, 153, 0.35);
+  }
+
+  html.dark .erp-workspace .border-amber-200,
+  html.dark .erp-workspace .border-amber-300,
+  html.dark .erp-workspace .border-orange-200 {
+    border-color: rgba(251, 146, 60, 0.35);
+  }
+
+  html.dark .erp-workspace .border-rose-200,
+  html.dark .erp-workspace .border-rose-300 {
+    border-color: rgba(251, 113, 133, 0.35);
+  }
+
+  html.dark .erp-workspace .divide-slate-100 > :not(:first-child),
+  html.dark .erp-workspace .divide-slate-200 > :not(:first-child) {
+    border-color: #1C2E52;
+  }
+
+  html.dark .erp-workspace .text-\[\#1E293B\],
+  html.dark .erp-workspace .text-\[\#0F172A\],
+  html.dark .erp-workspace .text-slate-900,
+  html.dark .erp-workspace .text-slate-800 {
+    color: #F1F5F9;
+  }
+
+  html.dark .erp-workspace .text-\[\#172554\] {
+    color: #93C5FD;
+  }
+
+  html.dark .erp-workspace .text-slate-700 {
+    color: #CBD5E1;
+  }
+
+  html.dark .erp-workspace .text-slate-600 {
+    color: #94A3B8;
+  }
+
+  html.dark .erp-workspace .text-slate-500 {
+    color: #94A3B8;
+  }
+
+  html.dark .erp-workspace .text-slate-400 {
+    color: #64748B;
+  }
+
+  html.dark .erp-workspace .text-\[\#1D4ED8\],
+  html.dark .erp-workspace .text-blue-700,
+  html.dark .erp-workspace .text-blue-800 {
+    color: #60A5FA;
+  }
+
+  html.dark .erp-workspace .text-emerald-700,
+  html.dark .erp-workspace .text-emerald-800 {
+    color: #4ADE80;
+  }
+
+  html.dark .erp-workspace .text-amber-700,
+  html.dark .erp-workspace .text-amber-800,
+  html.dark .erp-workspace .text-amber-900,
+  html.dark .erp-workspace .text-orange-700 {
+    color: #FBBF24;
+  }
+
+  html.dark .erp-workspace .text-rose-700,
+  html.dark .erp-workspace .text-rose-800,
+  html.dark .erp-workspace .text-rose-900 {
+    color: #FB7185;
+  }
+
+  html.dark .erp-workspace .hover\:bg-slate-50:hover,
+  html.dark .erp-workspace .hover\:bg-slate-50\/80:hover,
+  html.dark .erp-workspace .hover\:bg-slate-50\/70:hover,
+  html.dark .erp-workspace .hover\:bg-slate-100:hover,
+  html.dark .erp-workspace .hover\:bg-slate-200:hover {
+    background-color: #1B2D4E;
+  }
+
+  html.dark .erp-workspace .hover\:bg-blue-50:hover,
+  html.dark .erp-workspace .hover\:bg-blue-50\/60:hover {
+    background-color: rgba(59, 130, 246, 0.22);
+  }
+
+  html.dark .erp-workspace .hover\:bg-rose-50:hover {
+    background-color: rgba(225, 29, 72, 0.2);
+  }
+
+  html.dark .erp-workspace .hover\:text-slate-900:hover,
+  html.dark .erp-workspace .hover\:text-slate-800:hover {
+    color: #F8FAFC;
+  }
+
+  html.dark .erp-workspace input:not([type="checkbox"]):not([type="radio"]),
+  html.dark .erp-workspace select,
+  html.dark .erp-workspace textarea {
+    background-color: #0D172B;
+    border-color: var(--theme-border-strong);
+    color: #F1F5F9;
+  }
+
+  html.dark .erp-workspace input::placeholder,
+  html.dark .erp-workspace textarea::placeholder {
+    color: #64748B;
+  }
+
+  html.dark .erp-workspace table thead tr {
+    background-color: #13203B;
+  }
+
+  /* Ensure Recharts charts inside Reports and Customer Profile adapt cleanly to dark mode */
+  html.dark .erp-workspace .recharts-cartesian-grid line {
+    stroke: #1E3257;
+  }
+
+  html.dark .erp-workspace .recharts-cartesian-axis-tick-value {
+    fill: #94A3B8;
+  }
+
+  html.dark .erp-workspace .recharts-default-tooltip {
+    background-color: #111C33 !important;
+    border-color: #2E4673 !important;
+    color: #F1F5F9 !important;
+    border-radius: 10px;
+  }
+
+  html.dark .erp-workspace .recharts-tooltip-item {
+    color: #E2E8F0 !important;
+  }
+
+  html.dark .erp-workspace .recharts-legend-item-text {
+    color: #CBD5E1 !important;
+  }
+
+  /* Keep explicit white text on solid accent buttons crisp in dark mode */
+  html.dark .erp-workspace .bg-\[\#1D4ED8\],
+  html.dark .erp-workspace .bg-\[\#1E40AF\],
+  html.dark .erp-workspace .bg-\[\#172554\],
+  html.dark .erp-workspace .bg-\[\#1E3A8A\],
+  html.dark .erp-workspace .bg-\[\#3B82F6\],
+  html.dark .erp-workspace .bg-blue-600,
+  html.dark .erp-workspace .bg-blue-700,
+  html.dark .erp-workspace .bg-emerald-600,
+  html.dark .erp-workspace .bg-emerald-700,
+  html.dark .erp-workspace .bg-rose-600,
+  html.dark .erp-workspace .bg-rose-700,
+  html.dark .erp-workspace .bg-amber-600 {
+    color: #FFFFFF;
+  }
+
+  /* Preserve true white paper look for explicit on-screen print preview containers */
+  html.dark .erp-workspace .thermal-slip-preview,
+  html.dark .erp-workspace .print-preview-sheet {
+    background-color: #FFFFFF;
+    color: #1E293B;
+  }
+
+  html.dark .erp-workspace .thermal-slip-preview *,
+  html.dark .erp-workspace .print-preview-sheet * {
+    color: #1E293B;
+    border-color: #CBD5E1;
+  }
+}
+
+/* Custom thin scrollbars suited for dense ERP sidebar and wide data grids */
+.erp-scroll {
+  -webkit-overflow-scrolling: touch;
+}
+
+.erp-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.erp-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.erp-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+
+.erp-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.48);
+}
+
+html.dark .erp-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+}
+
+html.dark .erp-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
+
+.erp-scroll-dark {
+  -webkit-overflow-scrolling: touch;
+}
+
+.erp-scroll-dark::-webkit-scrollbar {
+  width: 5px;
+}
+
+.erp-scroll-dark::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.erp-scroll-dark::-webkit-scrollbar-thumb {
+  background: rgba(147, 197, 253, 0.22);
+  border-radius: 9999px;
+}
+
+.erp-scroll-dark::-webkit-scrollbar-thumb:hover {
+  background: rgba(147, 197, 253, 0.4);
+}
+
+/* Horizontal table overflow helper for touch devices */
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Subtle modal entrance (compositor-only, fast 160ms settle) */
+@keyframes erp-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.erp-modal-panel {
+  animation: erp-modal-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Dedicated native browser print root (hidden on screen, sole output during print) */
+#erp-print-root {
+  display: none;
+}
+
+/* Standardized A4 printing across all reports, invoices, and receipts.
+   Only Machine Production Slips use standard A5 portrait (148 x 210 mm). */
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@page a4-landscape {
+  size: A4 landscape;
+  margin: 10mm;
+}
+
+@page a5-portrait {
+  size: A5 portrait;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    color-scheme: light !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  html[data-printing="true"] body > :not(#erp-print-root) {
+    display: none !important;
+  }
+
+  html[data-printing="true"] #erp-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .print-standard-page {
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .print-standard-page.print-landscape {
+    page: a4-landscape;
+  }
+
+  .print-standard-page.print-machine-slip-a5 {
+    page: a5-portrait;
+    width: 148mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #FFFFFF !important;
+  }
+
+  html[data-print-kind="machine-slip"] #erp-print-root {
+    width: 148mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .machine-slip-a5-sheet {
+    width: 148mm !important;
+    height: 209.6mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    background: #FFFFFF !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .machine-slip-a5-sheet:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  .machine-slip-a5-svg {
+    display: block !important;
+    width: 148mm !important;
+    height: 209.6mm !important;
+  }
+
+  .print-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  .print-table thead {
+    display: table-header-group;
+  }
+
+  .print-table tfoot {
+    display: table-row-group;
+  }
+
+  .print-table tr,
+  .print-standard-page footer,
+  .print-standard-page header {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-thermal-page,
+  .thermal-slip-print {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: #0F172A !important;
+    background: #FFFFFF !important;
+    page-break-inside: avoid;
+  }
+}
+
+/* Ultra-premium startup splash animations (compositor-only, lightweight) */
+@keyframes us-splash-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes us-splash-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes us-splash-aura-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+@keyframes us-splash-aura-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes us-splash-logo-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes us-splash-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes us-splash-line {
+  from {
+    opacity: 0;
+    transform: scaleX(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes us-splash-drift-a {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(72px, 38px, 0) scale(1.12);
+  }
+}
+
+@keyframes us-splash-drift-b {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(-66px, -32px, 0) scale(1.1);
+  }
+}
+
+@keyframes us-splash-wave {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes us-splash-sheen {
+  from {
+    transform: translate3d(-110%, 0, 0);
+  }
+  to {
+    transform: translate3d(140%, 0, 0);
+  }
+}
+
+.us-splash-card {
+  animation: us-splash-enter 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.us-splash-waves {
+  animation: us-splash-fade 750ms ease 120ms both;
+}
+
+.us-splash-wave-a {
+  animation: us-splash-wave 18s linear infinite;
+}
+
+.us-splash-wave-b {
+  animation: us-splash-wave 26s linear infinite reverse;
+}
+
+.us-splash-orb-a {
+  animation: us-splash-drift-a 12s ease-in-out infinite alternate;
+}
+
+.us-splash-orb-b {
+  animation: us-splash-drift-b 14s ease-in-out infinite alternate;
+}
+
+.us-splash-aura {
+  animation:
+    us-splash-aura-bloom 680ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both,
+    us-splash-aura-breathe 4.2s ease-in-out 900ms infinite;
+}
+
+.us-splash-ring {
+  animation: us-splash-logo-zoom 640ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+}
+
+.us-splash-logo {
+  animation: us-splash-logo-zoom 620ms cubic-bezier(0.16, 1, 0.3, 1) 220ms both;
+}
+
+.us-splash-title {
+  animation: us-splash-rise 520ms cubic-bezier(0.16, 1, 0.3, 1) 360ms both;
+}
+
+.us-splash-subtitle {
+  animation: us-splash-rise 520ms cubic-bezier(0.16, 1, 0.3, 1) 460ms both;
+}
+
+.us-splash-line {
+  animation: us-splash-line 480ms cubic-bezier(0.16, 1, 0.3, 1) 520ms both;
+}
+
+.us-splash-dock {
+  animation: us-splash-rise 460ms cubic-bezier(0.16, 1, 0.3, 1) 540ms both;
+}
+
+.us-splash-sheen {
+  animation: us-splash-sheen 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .us-splash-sheen {
+    display: none !important;
+  }
+}

@@ -1,0 +1,46 @@
+appId: com.usprintings.erp
+productName: "US PRINTING PRESS ERP"
+copyright: Copyright (c) US PRINTINGS
+directories:
+  output: ../US_PRINTINGS_ERP_PORTABLE_BUILD
+files:
+  - main.cjs
+  - preload.cjs
+  - splash.html
+  - package.json
+  - assets/**/*
+asar: true
+win:
+  executableName: US_PRINTINGS_ERP
+  icon: assets/icon.ico
+  legalTrademarks: US PRINTINGS
+  signAndEditExecutable: true
+  verifyUpdateCodeSignature: false
+  target:
+    - target: dir
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: "US PRINTING PRESS ERP"
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerHeaderIcon: assets/icon.ico
+  deleteAppDataOnUninstall: false
+extraResources:
+  - from: stage/runtime
+    to: runtime
+  - from: stage/app-server
+    to: app-server
+  - from: stage/seed-db
+    to: seed-db
+  - from: assets/icon.ico
+    to: assets/icon.ico
+  - from: scripts/create-desktop-shortcut.ps1
+    to: scripts/create-desktop-shortcut.ps1
+  - from: README.txt
+    to: README.txt

@@ -1,0 +1,18 @@
+{
+  "name": "us-printings-erp-desktop",
+  "productName": "US PRINTING PRESS ERP",
+  "version": "3.0.0",
+  "description": "Printing Press Management Software",
+  "main": "main.cjs",
+  "private": true,
+  "author": "US PRINTINGS",
+  "scripts": {
+    "start": "electron .",
+    "dist:win-dir": "electron-builder --win dir --x64 --config electron-builder.yml",
+    "dist:win-nsis": "electron-builder --win nsis --x64 --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^35.2.1",
+    "electron-builder": "^26.0.12"
+  }
+}
