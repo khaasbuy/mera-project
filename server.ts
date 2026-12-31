@@ -11,7 +11,7 @@ import { createApiRouter } from './server/routes';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const isProduction = process.env.NODE_ENV === 'production';
+const isProduction = process.env.NODE_ENV === 'production' || process.env.ELECTRON_DESKTOP === '1';
 
 // Initialize SQLite database schema, baseline business seed data, and optional env admin account
 getDb();
@@ -97,17 +97,19 @@ async function startServer() {
     const envStaticDir = process.env.STATIC_DIR?.trim();
     const candidateDist = envStaticDir ? path.resolve(envStaticDir) : '';
     const distDir =
-      candidateDist && fs.existsSync(candidateDist)
+      candidateDist && fs.existsSync(path.join(candidateDist, 'index.html'))
         ? candidateDist
         : path.resolve(process.cwd(), 'dist');
     if (envStaticDir && distDir !== candidateDist) {
-      console.warn(`[server] Ignoring missing STATIC_DIR="${envStaticDir}". Using ${distDir}.`);
+      console.warn(`[server] Ignoring missing/incomplete STATIC_DIR="${envStaticDir}". Using ${distDir}.`);
     }
-    if (fs.existsSync(distDir)) {
+    if (fs.existsSync(path.join(distDir, 'index.html'))) {
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
+    } else {
+      console.error(`[server] Missing production frontend build (index.html) at: ${distDir}`);
     }
   }
 
@@ -124,6 +126,18 @@ async function startServer() {
     backupTimer.unref();
     initialBackupTimer = setTimeout(checkScheduledAutoBackup, 20_000);
     initialBackupTimer.unref();
+  });
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[server] Port ${PORT} is already in use on ${HOST}. Close the conflicting process or set a different PORT.`);
+    } else if (err.code === 'EACCES') {
+      console.error(`[server] Permission denied while binding to ${HOST}:${PORT}.`);
+    } else {
+      console.error('[server] HTTP server failed to start:', err);
+    }
+    closeDb();
+    process.exit(1);
   });
 
   const gracefulShutdown = (reason: string) => {

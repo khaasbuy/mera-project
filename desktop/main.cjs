@@ -115,19 +115,24 @@ function resolveRuntimePaths() {
   const isPackaged = app.isPackaged;
   if (isPackaged) {
     const resDir = process.resourcesPath;
+    const serverDir = path.join(resDir, 'app-server');
+    const cjsEntry = path.join(serverDir, 'server.cjs');
+    const esmEntry = path.join(serverDir, 'server.js');
     return {
       nodeExe: path.join(resDir, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node'),
-      serverDir: path.join(resDir, 'app-server'),
-      serverEntry: path.join(resDir, 'app-server', 'server.js'),
-      staticDir: path.join(resDir, 'app-server', 'dist'),
+      serverDir,
+      serverEntry: fs.existsSync(cjsEntry) ? cjsEntry : esmEntry,
+      staticDir: path.join(serverDir, 'dist'),
       seedDbPath: path.join(resDir, 'seed-db', 'database.db'),
     };
   }
   const repoRoot = path.resolve(__dirname, '..');
+  const devCjsEntry = path.join(repoRoot, 'server.cjs');
+  const devEsmEntry = path.join(repoRoot, 'server.js');
   return {
     nodeExe: process.env.NODE_BIN || 'node',
     serverDir: repoRoot,
-    serverEntry: path.join(repoRoot, 'server.js'),
+    serverEntry: fs.existsSync(devCjsEntry) ? devCjsEntry : devEsmEntry,
     staticDir: path.join(repoRoot, 'dist'),
     seedDbPath: path.join(repoRoot, 'database.db'),
   };
@@ -261,7 +266,7 @@ async function waitForBackend(port, child, getStderr) {
       const detail = getStderr().trim();
       throw new Error(
         `The local ERP backend stopped unexpectedly (exit code ${child.exitCode}).` +
-        (detail ? `\n\nDetails:\n${detail.slice(-800)}` : '')
+        (detail ? `\n\nDetails:\n${detail.slice(0, 1400)}` : '')
       );
     }
     const health = await checkHealth(port);
@@ -676,7 +681,7 @@ async function bootstrap() {
     throw new Error(`Bundled Node.js runtime not found:\n${paths.nodeExe}`);
   }
   if (!fs.existsSync(paths.serverEntry)) {
-    throw new Error(`Compiled backend server.js not found:\n${paths.serverEntry}`);
+    throw new Error(`Compiled backend bundle (server.cjs / server.js) not found:\n${paths.serverEntry}`);
   }
   if (!fs.existsSync(path.join(paths.staticDir, 'index.html'))) {
     throw new Error(`Production frontend build (dist/index.html) not found:\n${paths.staticDir}`);
@@ -703,20 +708,23 @@ async function bootstrap() {
   const port = await findAvailablePort();
   backendPort = port;
 
+  const sidecarEnv = {
+    ...process.env,
+    NODE_ENV: 'production',
+    HOST: '127.0.0.1',
+    PORT: String(port),
+    DB_PATH: activeDbPath,
+    STATIC_DIR: paths.staticDir,
+    ELECTRON_DESKTOP: '1',
+  };
+  delete sidecarEnv.NODE_OPTIONS;
+
   let stderrBuffer = '';
   const child = spawn(paths.nodeExe, [paths.serverEntry], {
     cwd: paths.serverDir,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
-    env: {
-      ...process.env,
-      NODE_ENV: 'production',
-      HOST: '127.0.0.1',
-      PORT: String(port),
-      DB_PATH: activeDbPath,
-      STATIC_DIR: paths.staticDir,
-      ELECTRON_DESKTOP: '1',
-    },
+    env: sidecarEnv,
   });
   backendProcess = child;
 
@@ -725,7 +733,9 @@ async function bootstrap() {
   });
   child.stderr.on('data', (chunk) => {
     const text = String(chunk).trimEnd();
-    stderrBuffer = (stderrBuffer + '\n' + text).slice(-2000);
+    if (stderrBuffer.length < 4000) {
+      stderrBuffer = (stderrBuffer ? `${stderrBuffer}\n${text}` : text).slice(0, 4000);
+    }
     appendLog(activeLogPath, `[stderr] ${text}`);
   });
 

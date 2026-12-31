@@ -36,10 +36,16 @@ nsis:
 extraResources:
   - from: stage/runtime
     to: runtime
+    filter:
+      - "**/*"
   - from: stage/app-server
     to: app-server
+    filter:
+      - "**/*"
   - from: stage/seed-db
     to: seed-db
+    filter:
+      - "**/*"
   - from: assets/icon.ico
     to: assets/icon.ico
   - from: scripts/create-desktop-shortcut.ps1

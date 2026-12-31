@@ -214,81 +214,113 @@ try {
     throw "Bundled Node.js runtime ($bundledVer) does not support built-in node:sqlite. Install Node.js 22 LTS or newer and try again."
   }
 
-  # 5. Stage server.js, dist/, minimal production dependencies, and verified seed database snapshot
-  Write-Host "[5/7] Staging backend, frontend, dependencies, and seed database..."
-  Copy-Item -Path (Join-Path $RepoRoot "server.js") -Destination (Join-Path $ServerDir "server.js") -Force
+  # 5. Bundle self-contained server.cjs (zero node_modules required), stage dist/, and snapshot DB
+  Write-Host "[5/7] Bundling self-contained backend (server.cjs), frontend, and seed database..."
+  $StageServerCjs = Join-Path $ServerDir "server.cjs"
+  $BuildServerScript = Join-Path $DesktopDir "scripts\build-server.mjs"
+  if (-not (Test-Path $BuildServerScript)) {
+    throw "Required desktop backend bundler script not found: $BuildServerScript"
+  }
+  Invoke-Checked "Bundle self-contained desktop server.cjs" { & $nodeExeCmd.Source $BuildServerScript $StageServerCjs }
+
+  if (-not (Test-Path $StageServerCjs)) {
+    throw "Failed to generate self-contained desktop backend: $StageServerCjs"
+  }
+
   Copy-Item -Path (Join-Path $RepoRoot "dist") -Destination (Join-Path $ServerDir "dist") -Recurse -Force
-
-  # Read exact dependency versions from root package.json (dotenv, express, zod)
-  $RootPkgJson = Get-Content -Path (Join-Path $RepoRoot "package.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-  $dotenvVer  = if ($RootPkgJson.dependencies.dotenv)  { [string]$RootPkgJson.dependencies.dotenv }  else { "^17.2.3" }
-  $expressVer = if ($RootPkgJson.dependencies.express) { [string]$RootPkgJson.dependencies.express } else { "^4.21.2" }
-  $zodVer     = if ($RootPkgJson.dependencies.zod)     { [string]$RootPkgJson.dependencies.zod }     else { "^4.6.7" }
-
-  $ServerPkg = [ordered]@{
-    name         = "us-printings-erp-server"
-    private      = $true
-    type         = "module"
-    dependencies = [ordered]@{
-      dotenv  = $dotenvVer
-      express = $expressVer
-      zod     = $zodVer
-    }
-  } | ConvertTo-Json -Depth 4
-
-  Write-Utf8NoBom -Path (Join-Path $ServerDir "package.json") -Content $ServerPkg
-
-  $ServerDepsInstalled = $false
-  Push-Location $ServerDir
-  try {
-    $global:LASTEXITCODE = 0
-    & npm install --omit=dev --no-audit --no-fund --prefer-offline
-    if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $ServerDir "node_modules\express\package.json"))) {
-      $ServerDepsInstalled = $true
-    }
-  } catch {
-    $ServerDepsInstalled = $false
-  } finally {
-    Pop-Location
+  if (-not (Test-Path (Join-Path $ServerDir "dist\index.html"))) {
+    throw "Missing staged frontend build: $ServerDir\dist\index.html"
   }
 
-  if (-not $ServerDepsInstalled) {
-    Write-Host "  [WARN] npm install in staging failed (offline/network?). Copying server deps from root node_modules..." -ForegroundColor Yellow
-    $RootModules = Join-Path $RepoRoot "node_modules"
-    $StageModules = Join-Path $ServerDir "node_modules"
-    $CopyDepsJs = @'
+  # Define reusable smoke-test helper for both staged and packaged runtimes
+  $SmokeTestScript = @'
+import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-const [rootNm, dstNm] = process.argv.slice(2);
-const seen = new Set();
-const queue = ['dotenv', 'express', 'zod'];
-fs.mkdirSync(dstNm, { recursive: true });
-while (queue.length > 0) {
-  const name = queue.shift();
-  if (!name || seen.has(name)) continue;
-  const srcDir = path.join(rootNm, name);
-  const pkgPath = path.join(srcDir, 'package.json');
-  if (!fs.existsSync(pkgPath)) continue;
-  seen.add(name);
-  const dstDir = path.join(dstNm, name);
-  fs.mkdirSync(path.dirname(dstDir), { recursive: true });
-  fs.cpSync(srcDir, dstDir, { recursive: true, force: true });
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  for (const dep of Object.keys(pkg.dependencies || {})) {
-    if (!seen.has(dep)) queue.push(dep);
+import { spawn } from 'node:child_process';
+
+const [nodeExe, serverDir, serverEntry, seedDbPath] = process.argv.slice(2);
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'us-erp-smoke-'));
+const tmpDb = path.join(tmpDir, 'database.db');
+fs.copyFileSync(seedDbPath, tmpDb);
+
+const getPort = () => new Promise((resolve, reject) => {
+  const s = net.createServer();
+  s.on('error', reject);
+  s.listen(0, '127.0.0.1', () => {
+    const addr = s.address();
+    const port = addr && typeof addr === 'object' ? addr.port : 0;
+    s.close((err) => (err ? reject(err) : resolve(port)));
+  });
+});
+
+const getReq = (port, urlPath) => new Promise((resolve, reject) => {
+  const req = http.get({ hostname: '127.0.0.1', port, path: urlPath, timeout: 3000 }, (res) => {
+    let body = '';
+    res.setEncoding('utf8');
+    res.on('data', (c) => { body += c; });
+    res.on('end', () => resolve({ status: res.statusCode || 0, body }));
+  });
+  req.on('timeout', () => { req.destroy(new Error('Request timed out')); });
+  req.on('error', reject);
+});
+
+const waitForExit = (child, timeoutMs) => new Promise((resolve) => {
+  if (child.exitCode !== null) { resolve(); return; }
+  const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} resolve(); }, timeoutMs);
+  child.once('exit', () => { clearTimeout(timer); resolve(); });
+});
+
+let child;
+try {
+  const port = await getPort();
+  const env = { ...process.env, NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(port), DB_PATH: tmpDb, STATIC_DIR: path.join(serverDir, 'dist'), ELECTRON_DESKTOP: '1' };
+  delete env.NODE_OPTIONS;
+  let stderr = '';
+  child = spawn(nodeExe, [serverEntry], { cwd: serverDir, stdio: ['pipe', 'pipe', 'pipe'], env });
+  child.stderr.on('data', (c) => { stderr = (stderr + String(c)).slice(0, 2000); });
+
+  const deadline = Date.now() + 20000;
+  let healthy = false;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`Server exited early (code ${child.exitCode}).\n${stderr}`);
+    }
+    try {
+      const h = await getReq(port, '/api/health');
+      if (h.status === 200) {
+        const parsed = JSON.parse(h.body);
+        if (parsed.ok === true && parsed.db_connected === true) { healthy = true; break; }
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200));
   }
-}
-console.log('[copy-deps] Copied ' + seen.size + ' packages to staging node_modules.');
-'@
-    $CopyDepsScript = Join-Path $StageDir "copy-deps.mjs"
-    Write-Utf8NoBom -Path $CopyDepsScript -Content $CopyDepsJs
-    Invoke-Checked "Offline copy of server production deps" { & $BundledNode $CopyDepsScript $RootModules $StageModules }
-    Remove-Item -Path $CopyDepsScript -Force -ErrorAction SilentlyContinue
+  if (!healthy) throw new Error(`Health check timed out on port ${port}.\n${stderr}`);
+
+  const authRes = await getReq(port, '/api/auth/status');
+  if (authRes.status !== 200) throw new Error(`/api/auth/status returned HTTP ${authRes.status}`);
+
+  const htmlRes = await getReq(port, '/');
+  if (htmlRes.status !== 200 || !htmlRes.body.toLowerCase().includes('<html')) {
+    throw new Error(`/ returned invalid response (HTTP ${htmlRes.status})`);
   }
 
-  if (-not (Test-Path (Join-Path $ServerDir "node_modules\express\package.json"))) {
-    throw "Server production dependency install incomplete: missing express in $ServerDir\node_modules."
-  }
+  child.stdin.write('SHUTDOWN\n');
+  child.stdin.end();
+  await waitForExit(child, 5000);
+  console.log(`[smoke-test] OK: /api/health, /api/auth/status, / verified on port ${port} (${path.basename(serverEntry)}).`);
+} catch (err) {
+  if (child && child.exitCode === null) { try { child.kill('SIGKILL'); } catch {} }
+  console.error('[smoke-test] ERROR: ' + (err instanceof Error ? err.message : String(err)));
+  process.exitCode = 1;
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+'@
+  $SmokeTestFile = Join-Path $StageDir "smoke-test.mjs"
+  Write-Utf8NoBom -Path $SmokeTestFile -Content $SmokeTestScript
 
   # Snapshot existing database.db strictly read-only using the bundled Node.js 22 sidecar.
   # If building from an exported ZIP without a .db file, initialize a fresh clean seed DB
@@ -334,6 +366,10 @@ console.log('[copy-deps] Copied ' + seen.size + ' packages to staging node_modul
     }
   }
 
+  # Smoke-test staged self-contained backend BEFORE packaging
+  Write-Host "  Running startup smoke test on staged server.cjs..."
+  Invoke-Checked "Staged backend smoke test" { & $BundledNode $SmokeTestFile $BundledNode $ServerDir $StageServerCjs $SeedDbTarget }
+
   # 6. Install Electron and package Windows x64 target(s)
   Write-Host "[6/7] Installing Electron dependencies and packaging target: $Target ..."
   $BuildPortable  = ($Target -eq "portable" -or $Target -eq "both")
@@ -346,7 +382,31 @@ console.log('[copy-deps] Copied ' + seen.size + ' packages to staging node_modul
       -not (Test-Path "node_modules\electron\package.json") -or
       -not (Test-Path "node_modules\electron-builder\package.json")
     ) {
-      Invoke-Checked "npm install (desktop Electron)" { & npm install --no-audit --no-fund --prefer-offline }
+      $ElectronInstalled = $false
+      for ($NpmAttempt = 1; $NpmAttempt -le 3; $NpmAttempt++) {
+        Write-Host "  Installing Electron & electron-builder (attempt $NpmAttempt/3)..."
+        $global:LASTEXITCODE = 0
+        & npm install --no-audit --no-fund --prefer-offline --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000 --fetch-timeout=120000 --maxsockets=4
+        if (
+          $LASTEXITCODE -eq 0 -and
+          (Test-Path "node_modules\electron\package.json") -and
+          (Test-Path "node_modules\electron-builder\package.json")
+        ) {
+          $ElectronInstalled = $true
+          break
+        }
+        if ($NpmAttempt -lt 3) {
+          Write-Host "  [WARN] npm install failed (exit $LASTEXITCODE). Retrying in 5 seconds..." -ForegroundColor Yellow
+          Start-Sleep -Seconds 5
+        }
+      }
+      if (-not $ElectronInstalled) {
+        Write-Host ""
+        Write-Host "  [ERROR] Could not download Electron packages from registry.npmjs.org (network/ECONNRESET)." -ForegroundColor Red
+        Write-Host "  Try: stable Wi-Fi or mobile hotspot, check proxy (npm config delete proxy / https-proxy)," -ForegroundColor Yellow
+        Write-Host "  or pause antivirus HTTPS scanning, then run 'npm install' once inside: $DesktopDir" -ForegroundColor Yellow
+        throw "npm install (desktop Electron) failed after 3 attempts."
+      }
     }
     if ($BuildPortable) {
       Invoke-Checked "electron-builder win-x64 dir" { & npm run dist:win-dir }
@@ -363,14 +423,30 @@ console.log('[copy-deps] Copied ' + seen.size + ' packages to staging node_modul
     }
   }
 
-  # 7. Assemble final outputs
-  Write-Host "[7/7] Assembling final Windows x64 outputs..."
+  # 7. Verify packaged resources, smoke-test win-unpacked backend, and assemble final outputs
+  Write-Host "[7/7] Verifying packaged resources and assembling final Windows x64 outputs..."
+  $UnpackedDir = Join-Path $BuildOut "win-unpacked"
+  if (Test-Path $UnpackedDir) {
+    $PkgNodeExe   = Join-Path $UnpackedDir "resources\runtime\node.exe"
+    $PkgServerDir = Join-Path $UnpackedDir "resources\app-server"
+    $PkgServerCjs = Join-Path $PkgServerDir "server.cjs"
+    $PkgIndexHtml = Join-Path $PkgServerDir "dist\index.html"
+    $PkgSeedDb    = Join-Path $UnpackedDir "resources\seed-db\database.db"
+    $PkgIconIco   = Join-Path $UnpackedDir "resources\assets\icon.ico"
+    foreach ($ReqFile in @($PkgNodeExe, $PkgServerCjs, $PkgIndexHtml, $PkgSeedDb, $PkgIconIco)) {
+      if (-not (Test-Path $ReqFile)) {
+        throw "Packaged runtime file missing from win-unpacked: $ReqFile"
+      }
+    }
+    Write-Host "  Running final startup smoke test inside packaged win-unpacked..."
+    Invoke-Checked "Packaged win-unpacked backend smoke test" { & $PkgNodeExe $SmokeTestFile $PkgNodeExe $PkgServerDir $PkgServerCjs $PkgSeedDb }
+  }
+
   Write-Host ""
   Write-Host "BUILD COMPLETE!" -ForegroundColor Green
 
   if ($BuildPortable) {
-    $UnpackedDir = Join-Path $BuildOut "win-unpacked"
-    $BuiltExe    = Join-Path $UnpackedDir "US_PRINTINGS_ERP.exe"
+    $BuiltExe = Join-Path $UnpackedDir "US_PRINTINGS_ERP.exe"
     if (-not (Test-Path $BuiltExe)) {
       throw "Expected portable executable missing after packaging: $BuiltExe"
     }
@@ -424,9 +500,12 @@ console.log('[copy-deps] Copied ' + seen.size + ' packages to staging node_modul
     }
     New-Item -ItemType Directory -Force -Path $InstallerOut | Out-Null
     foreach ($SetupExe in $SetupExes) {
+      if ($SetupExe.Length -lt 5MB) {
+        throw "Generated Setup installer looks unexpectedly small ($($SetupExe.Length) bytes): $($SetupExe.FullName)"
+      }
       $DestExe = Join-Path $InstallerOut $SetupExe.Name
       Copy-Item -Path $SetupExe.FullName -Destination $DestExe -Force
-      Write-Host "  Setup Installer : $DestExe"
+      Write-Host "  Setup Installer : $DestExe ($([math]::Round($SetupExe.Length / 1MB, 1)) MB)"
     }
   }
 
