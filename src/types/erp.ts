@@ -415,26 +415,181 @@ export interface SupplierLedgerEntry {
   balance: number;
 }
 
+export type EmploymentStatus = 'Active' | 'Inactive' | 'On Leave' | 'Resigned' | 'Terminated';
+export type EmployeeDocType = 'CNIC' | 'Photo' | 'Appointment Letter' | 'Other';
+
+export interface EmployeeDocument {
+  id: number;
+  employee_id: number;
+  doc_type: EmployeeDocType;
+  title: string;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  notes: string;
+  uploaded_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Employee {
   id: number;
   employee_code: string;
   full_name: string;
+  father_name?: string;
   designation: string;
   department: string;
   phone: string;
+  email?: string;
+  cnic?: string;
+  date_of_birth?: string;
   address?: string;
   monthly_salary: number;
-  salary_type?: 'Monthly' | 'Daily' | 'Contract';
+  salary_type?: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
   emergency_contact?: string;
   notes?: string;
   joining_date: string;
   is_active: number;
+  employment_status?: EmploymentStatus;
+  photo_data_url?: string;
+  has_photo?: boolean;
+  photo_updated_at?: string | null;
+  documents_count?: number;
+  pii_restricted?: boolean;
   custom_schedule_enabled?: number;
   shift_start_time?: string;
   shift_end_time?: string;
   break_duration_minutes?: number | null;
   grace_period_minutes?: number | null;
   standard_working_hours?: number | null;
+  // Individual policy overrides (null = inherit global setting)
+  custom_policy_enabled?: number;
+  weekly_holidays?: string | null;
+  working_days_per_month?: number | null;
+  late_deduction_mode?: 'per_minute' | 'per_hour' | 'repeated_late' | 'none' | null;
+  late_rate_per_minute?: number | null;
+  late_rate_per_hour?: number | null;
+  repeated_late_count?: number | null;
+  repeated_late_penalty_days?: number | null;
+  overtime_normal_multiplier?: number | null;
+  overtime_holiday_multiplier?: number | null;
+  overtime_normal_rate?: number | null;
+  overtime_holiday_rate?: number | null;
+  casual_leave_quota?: number | null;
+  sick_leave_quota?: number | null;
+  annual_leave_quota?: number | null;
+  half_day_deduction_factor?: number | null;
+  default_bonus?: number | null;
+  default_other_deduction?: number | null;
+  linked_user_id?: number | null;
+  salary_restricted?: boolean;
+}
+
+export type LeaveCategory = 'Paid' | 'Unpaid' | 'Casual' | 'Sick' | 'Annual' | 'Half-Day';
+export type LateDeductionMode = 'per_minute' | 'per_hour' | 'repeated_late' | 'none';
+export type SalaryApprovalStatus = 'Draft' | 'Approved' | 'Finalized';
+
+export interface LeaveRequest {
+  id: number;
+  employee_id: number;
+  employee_code?: string;
+  employee_name?: string;
+  designation?: string;
+  department?: string;
+  leave_category: LeaveCategory;
+  pay_type: 'Paid' | 'Unpaid';
+  start_date: string;
+  end_date: string;
+  total_days: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  approved_by: string;
+  approved_at: string | null;
+  rejection_reason: string;
+  created_by: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface LeaveBalanceSummary {
+  year: number;
+  casual: { quota: number; used: number; remaining: number };
+  sick: { quota: number; used: number; remaining: number };
+  annual: { quota: number; used: number; remaining: number };
+  paid_total: number;
+  unpaid_total: number;
+  half_day_total: number;
+  pending_count: number;
+}
+
+export interface OvertimeRecord {
+  id: number;
+  employee_id: number;
+  employee_code?: string;
+  employee_name?: string;
+  designation?: string;
+  department?: string;
+  ot_date: string;
+  day_type: 'Normal' | 'Holiday';
+  ot_hours: number;
+  ot_rate: number;
+  ot_amount: number;
+  source: 'Attendance' | 'Manual';
+  status: 'Pending' | 'Approved' | 'Rejected';
+  notes: string;
+  approved_by: string;
+  approved_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface EmployeeAdvance {
+  id: number;
+  employee_id: number;
+  employee_code?: string;
+  employee_name?: string;
+  advance_date: string;
+  month_key: string;
+  amount: number;
+  deducted_in_salary_id: number | null;
+  payment_method: string;
+  status: 'Pending' | 'Approved' | 'Deducted' | 'Cancelled';
+  reason: string;
+  approved_by: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface HrDashboardSummary {
+  date: string;
+  month: string;
+  total_employees: number;
+  present_employees: number;
+  absent_employees: number;
+  late_employees: number;
+  employees_on_leave: number;
+  half_day_employees: number;
+  monthly_payroll: number;
+  monthly_payroll_paid: number;
+  total_overtime_amount: number;
+  total_overtime_hours: number;
+  total_deductions: number;
+  pending_salary_approvals: number;
+  pending_leaves: number;
+  pending_overtime: number;
+}
+
+export interface UnifiedHistoryEvent {
+  id: string;
+  category: 'profile' | 'salary' | 'attendance' | 'leave' | 'overtime' | 'advance' | 'settings';
+  action: string;
+  title: string;
+  old_value?: string;
+  new_value?: string;
+  admin_name: string;
+  date: string;
+  reason: string;
 }
 
 export interface AttendanceEditLog {
@@ -636,29 +791,54 @@ export interface AttendanceSalaryPreview {
   employee_id: number;
   month: string;
   month_label: string;
-  salary_type: 'Monthly' | 'Daily' | 'Contract';
+  salary_type: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
   base_rate: number;
   working_days: number;
   standard_hours?: number;
   summary: AttendanceMonthSummary;
   late_records?: LateAttendanceRecord[];
+  approved_overtime?: {
+    normal_hours: number;
+    normal_rate: number;
+    normal_amount: number;
+    holiday_hours: number;
+    holiday_rate: number;
+    holiday_amount: number;
+    total_hours: number;
+    total_amount: number;
+    record_count: number;
+  };
+  pending_advances_total?: number;
+  resolved_policy?: Record<string, unknown>;
   defaults?: {
     dailySalary: number;
     hourlyRate: number;
+    lateDeductionMode?: LateDeductionMode;
+    lateDays?: number;
     lateRatePerMinute: number;
+    lateRatePerHour?: number;
     lateMinutes: number;
     lateDeduction: number;
     otHours: number;
     otRate: number;
     otAmount: number;
+    normalOtHours?: number;
+    normalOtRate?: number;
+    normalOtAmount?: number;
+    holidayOtHours?: number;
+    holidayOtRate?: number;
+    holidayOtAmount?: number;
     paidLeaveDays: number;
     unpaidLeaveDays: number;
     leaveDeduction: number;
     absentHalfDeduction: number;
+    bonus?: number;
+    advanceAmount?: number;
+    otherDeductions?: number;
     netSalary: number;
   };
   calculation: {
-    salaryType: 'Monthly' | 'Daily' | 'Contract';
+    salaryType: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
     dailyRate: number;
     hourlyRate?: number;
     lateRatePerMinute?: number;
@@ -686,11 +866,12 @@ export interface SalaryPayment {
   employee_id: number;
   employee_code?: string;
   employee_name?: string;
+  employee_photo_data_url?: string;
   designation?: string;
   department?: string;
   month_label: string;
   month_key?: string;
-  salary_type?: 'Monthly' | 'Daily' | 'Contract';
+  salary_type?: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
   working_days?: number;
   present_days?: number;
   absent_days?: number;
@@ -698,7 +879,9 @@ export interface SalaryPayment {
   paid_leave_days?: number;
   unpaid_leave_days?: number;
   holiday_days?: number;
+  late_days?: number;
   late_minutes?: number;
+  late_deduction_mode?: LateDeductionMode | string;
   late_deduction_rate?: number;
   late_deduction?: number;
   late_deduction_manual?: number;
@@ -706,6 +889,12 @@ export interface SalaryPayment {
   ot_rate?: number;
   ot_amount?: number;
   ot_manual?: number;
+  normal_ot_hours?: number;
+  normal_ot_rate?: number;
+  normal_ot_amount?: number;
+  holiday_ot_hours?: number;
+  holiday_ot_rate?: number;
+  holiday_ot_amount?: number;
   leave_deduction?: number;
   leave_deduction_manual?: number;
   other_allowances?: number;
@@ -725,6 +914,15 @@ export interface SalaryPayment {
   payment_method: string;
   status: 'Paid' | 'Partially Paid' | 'Pending';
   payment_status?: 'Paid' | 'Partially Paid' | 'Pending' | 'Unpaid';
+  approval_status?: SalaryApprovalStatus;
+  is_locked?: number;
+  approved_by?: string;
+  approved_at?: string | null;
+  finalized_by?: string;
+  finalized_at?: string | null;
+  locked_by?: string;
+  locked_at?: string | null;
+  policy_snapshot_json?: string;
   notes: string;
   created_at?: string;
   updated_at?: string;
@@ -829,6 +1027,38 @@ export interface CompanySettings {
   attendance_break_minutes?: string;
   attendance_grace_minutes?: string;
   attendance_standard_hours?: string;
+  // Extended Employee & Payroll Global Settings
+  salary_default_type?: string;
+  salary_working_days?: string;
+  attendance_weekly_holidays?: string;
+  late_deduction_enabled?: string;
+  late_deduction_mode?: string;
+  late_rate_per_minute?: string;
+  late_rate_per_hour?: string;
+  repeated_late_count?: string;
+  repeated_late_penalty_days?: string;
+  overtime_enabled?: string;
+  overtime_normal_multiplier?: string;
+  overtime_holiday_multiplier?: string;
+  overtime_normal_rate_override?: string;
+  overtime_holiday_rate_override?: string;
+  overtime_require_approval?: string;
+  leave_casual_annual_quota?: string;
+  leave_sick_annual_quota?: string;
+  leave_annual_quota?: string;
+  leave_paid_deducts_salary?: string;
+  leave_unpaid_deducts_daily?: string;
+  half_day_deduction_factor?: string;
+  half_day_hours_threshold?: string;
+  bonus_default_enabled?: string;
+  bonus_default_amount?: string;
+  bonus_default_label?: string;
+  advance_salary_enabled?: string;
+  advance_max_percent?: string;
+  advance_auto_deduct?: string;
+  other_deduction_default_label?: string;
+  other_deduction_default_amount?: string;
+  salary_require_approval?: string;
 }
 
 export type MasterDataKey =

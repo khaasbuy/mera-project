@@ -2245,9 +2245,9 @@ export function JobOrdersView({
           </div>
         ) : (
         <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+        <table className="w-full min-w-[1040px] text-left border-collapse">
           <thead>
-            <tr className="bg-slate-50 border-b border-slate-200 text-[11.5px] font-semibold text-slate-600">
+            <tr className="border-b text-[11.5px] font-semibold">
               <th className="py-2.5 pl-3.5 pr-2 w-9">
                 <BulkCheckbox
                   checked={orderSelection.pageAllSelected(pageOrderIds)}
@@ -2256,18 +2256,18 @@ export function JobOrdersView({
                   ariaLabel="Select all job orders on this page"
                 />
               </th>
-              <th className="py-2.5 pl-1 pr-2 whitespace-nowrap">JO #</th>
-              <th className="py-2.5 px-2">Customer</th>
-              <th className="py-2.5 px-2">Product &amp; Specs</th>
-              <th className="py-2.5 px-2 text-right whitespace-nowrap">Qty</th>
-              <th className="py-2.5 px-2 text-right whitespace-nowrap">Total / Balance</th>
-              <th className="py-2.5 px-2">Machine / Inv</th>
-              <th className="py-2.5 px-2 whitespace-nowrap">Delivery</th>
-              <th className="py-2.5 px-2">Status</th>
+              <th className="py-2.5 pl-1 pr-2.5 whitespace-nowrap">JO #</th>
+              <th className="py-2.5 px-2.5 whitespace-nowrap">Customer</th>
+              <th className="py-2.5 px-2.5 whitespace-nowrap">Product &amp; Specs</th>
+              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Qty</th>
+              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Total / Balance</th>
+              <th className="py-2.5 px-2.5 whitespace-nowrap">Machine / Inv</th>
+              <th className="py-2.5 px-2.5 whitespace-nowrap">Delivery</th>
+              <th className="py-2.5 px-2.5 whitespace-nowrap">Status</th>
               <th className="py-2.5 pl-2 pr-3.5 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 text-[12.5px]">
+          <tbody className="divide-y divide-slate-100 text-[13px]">
             {(
               ordersPager.pageItems.map((o) => {
                 const total = Number(o.total_amount || 0);
@@ -2276,69 +2276,72 @@ export function JobOrdersView({
                 return (
                   <tr
                     key={o.id}
-                    className={`hover:bg-slate-50/80 align-top ${orderSelection.isSelected(o.id) ? 'bg-blue-50/60 dark:bg-blue-500/10' : ''}`}
+                    className={`hover:bg-blue-50/40 dark:hover:bg-[#162440] align-middle ${orderSelection.isSelected(o.id) ? 'bg-blue-50/70 dark:bg-blue-500/10' : ''}`}
                   >
-                    <td className="py-2.5 pl-3.5 pr-2 w-9">
+                    <td className="py-3 pl-3.5 pr-2 w-9">
                       <BulkCheckbox
                         checked={orderSelection.isSelected(o.id)}
                         onChange={() => orderSelection.toggleOne(o.id)}
                         ariaLabel={`Select job order ${o.order_number}`}
                       />
                     </td>
-                    <td className="py-2.5 pl-1 pr-2 whitespace-nowrap">
+                    <td className="py-3 pl-1 pr-2.5 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => void openOrderDetail(o.id)}
-                        className="font-mono font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                        className="font-semibold tabular-nums tracking-[-0.01em] text-[#1D4ED8] hover:underline cursor-pointer"
                       >
                         {o.order_number}
                       </button>
-                      <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                      <div className="text-[11.5px] text-slate-400 tabular-nums mt-0.5 whitespace-nowrap">
                         {formatDisplayDate(o.order_date, dateFormat)}
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 max-w-[138px]">
-                      <div className="font-medium text-slate-900 truncate" title={o.customer_name}>{o.customer_name}</div>
+                    <td className="py-3 px-2.5 max-w-[175px]">
+                      <div className="font-semibold text-[#172554] dark:text-slate-100 truncate" title={o.customer_name}>{o.customer_name}</div>
                       {o.customer_company && (
-                        <div className="text-[11px] text-slate-500 truncate" title={o.customer_company}>{o.customer_company}</div>
+                        <div className="text-[11.5px] text-slate-500 truncate mt-0.5" title={o.customer_company}>{o.customer_company}</div>
                       )}
                     </td>
-                    <td className="py-2.5 px-2 max-w-[168px]">
-                      <div className="text-slate-900 font-medium truncate" title={o.product_name}>{o.product_name}</div>
-                      <div className="text-[11px] text-slate-500 line-clamp-2 leading-snug mt-0.5">
+                    <td className="py-3 px-2.5 max-w-[235px]">
+                      <div className="text-slate-900 dark:text-slate-100 font-semibold truncate" title={o.product_name}>{o.product_name}</div>
+                      <div
+                        className="text-[11.5px] text-slate-500 leading-snug mt-0.5 line-clamp-2"
+                        title={[o.paper_type, o.gsm, o.paper_size, o.finishing].filter(Boolean).join(' · ') || 'Custom spec'}
+                      >
                         {[o.paper_type, o.gsm, o.paper_size, o.finishing].filter(Boolean).join(' · ') || 'Custom spec'}
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-2.5 text-right font-medium tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
                       {o.quantity.toLocaleString()} {normalizeUnitDisplay(o.unit, allUnitNames)}
                     </td>
-                    <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                    <td className="py-3 px-2.5 text-right whitespace-nowrap">
                       {o.financials_restricted ? (
                         <span className="text-[11.5px] text-slate-400 italic">Restricted</span>
                       ) : (
                         <>
-                          <div className="font-mono tabular-nums font-semibold text-slate-900">
+                          <div className="tabular-nums font-bold text-[#172554] dark:text-slate-100 whitespace-nowrap">
                             {formatCurrency(total, currency)}
                           </div>
-                          <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                          <div className="text-[11.5px] tabular-nums text-slate-500 whitespace-nowrap mt-0.5">
                             Bal: {formatCurrency(bal, currency)}
                           </div>
                         </>
                       )}
                     </td>
-                    <td className="py-2.5 px-2 max-w-[132px]">
-                      <div className="text-[11.5px] text-slate-700 truncate" title={o.machine_name || 'Unassigned'}>
+                    <td className="py-3 px-2.5 max-w-[180px]">
+                      <div className="text-[12px] font-medium text-slate-700 dark:text-slate-200 truncate" title={o.machine_name || 'Unassigned'}>
                         {o.machine_name || 'Unassigned'}
                         {(o.slip_count ?? 0) > 0 && (
-                          <span className="text-slate-400 ml-1">({o.slip_count} slip{o.slip_count === 1 ? '' : 's'})</span>
+                          <span className="text-slate-400 font-normal ml-1">({o.slip_count} slip{o.slip_count === 1 ? '' : 's'})</span>
                         )}
                       </div>
-                      <div className="text-[11px] mt-0.5 truncate">
+                      <div className="text-[11.5px] mt-0.5 truncate">
                         {o.invoice_number ? (
                           <button
                             type="button"
                             onClick={() => o.invoice_id && onOpenInvoice?.(o.invoice_id)}
-                            className="font-mono text-emerald-700 hover:underline cursor-pointer"
+                            className="font-semibold tabular-nums text-emerald-700 hover:underline cursor-pointer"
                           >
                             {o.invoice_number}
                           </button>
@@ -2347,10 +2350,10 @@ export function JobOrdersView({
                         )}
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 font-mono text-[11.5px] text-slate-600 whitespace-nowrap">
+                    <td className="py-3 px-2.5 tabular-nums text-[12px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
                       {formatDisplayDate(o.due_date, dateFormat)}
                     </td>
-                    <td className="py-2.5 px-2 whitespace-nowrap">
+                    <td className="py-3 px-2.5 whitespace-nowrap">
                       <SearchableSelect
                         compact
                         value={o.status}
@@ -3757,8 +3760,8 @@ export function JobOrdersView({
                             ].filter(Boolean).join(' · ') || '—'}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono">{it.quantity.toLocaleString()} {it.unit}</td>
-                          <td className="py-2.5 px-3 text-right font-mono">{formatCurrency(it.unit_rate, currency)}</td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold">{formatCurrency(it.line_total, currency)}</td>
+                          <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">{formatCurrency(it.unit_rate, currency)}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold whitespace-nowrap">{formatCurrency(it.line_total, currency)}</td>
                         </tr>
                       ))}
                     </tbody>

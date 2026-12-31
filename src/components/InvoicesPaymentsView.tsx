@@ -3263,8 +3263,8 @@ export function CustomerLedgerView({ settings, onToast, onDataChanged }: Pick<Co
                       <td className="py-3 px-4 font-mono text-[12px] text-[#1D4ED8] whitespace-nowrap">{row.ref_number}</td>
                       <td className="py-3 px-4 whitespace-nowrap">{row.entry_type}{row.is_memo ? ' (Memo)' : ''}</td>
                       <td className="py-3 px-4">{row.description}</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums">{row.debit > 0 ? formatCurrency(row.debit, currency) : '—'}</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{row.credit > 0 ? formatCurrency(row.credit, currency) : '—'}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">{row.debit > 0 ? formatCurrency(row.debit, currency) : '—'}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">{row.credit > 0 ? formatCurrency(row.credit, currency) : '—'}</td>
                       <td className="py-3 px-5 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">{formatCurrency(row.balance, currency)}</td>
                     </tr>
                   ))}

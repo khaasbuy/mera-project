@@ -31,6 +31,7 @@ import {
 import { BrandMark, OfficialLogo } from './BrandMark';
 import { Dialog } from './ui/Dialog';
 import { apiFetch } from '../lib/api';
+import { UI_THEME_OPTIONS, type UiThemeMode } from '../lib/uiTheme';
 import type {
   AuthUser,
   CompanySettings,
@@ -158,6 +159,8 @@ interface AppShellProps {
   notifications: DashboardData['notifications'];
   dbConnected: boolean;
   appVersion: string;
+  uiMode: UiThemeMode;
+  onChangeUiMode: (mode: UiThemeMode) => void;
   onLogout: () => void;
   children: ReactNode;
 }
@@ -171,6 +174,8 @@ export function AppShell({
   notifications,
   dbConnected,
   appVersion,
+  uiMode,
+  onChangeUiMode,
   onLogout,
   children,
 }: AppShellProps) {
@@ -186,6 +191,20 @@ export function AppShell({
       return false;
     }
   });
+
+  // Auto-collapse to icon rail in Compact Command mode, expand back in Executive/Light
+  function handleSelectUiMode(mode: UiThemeMode) {
+    onChangeUiMode(mode);
+    if (mode === 'compact') {
+      setSidebarCollapsed(true);
+    } else if (uiMode === 'compact') {
+      try {
+        setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1');
+      } catch {
+        setSidebarCollapsed(false);
+      }
+    }
+  }
 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => {
     const defaults: Record<string, boolean> = {
@@ -347,7 +366,7 @@ export function AppShell({
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-[12px] font-semibold text-[#1D4ED8] dark:text-[#60A5FA] shrink-0">
+                  <span className="text-[12px] font-semibold tabular-nums text-[#1D4ED8] dark:text-[#60A5FA] shrink-0">
                     {r.ref}
                   </span>
                   <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
@@ -361,7 +380,7 @@ export function AppShell({
                   {RESULT_TYPE_LABEL[r.type]}
                 </div>
                 {r.meta && (
-                  <div className="text-[10.5px] text-slate-400 dark:text-slate-500 font-mono">{r.meta}</div>
+                  <div className="text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">{r.meta}</div>
                 )}
               </div>
             </button>
@@ -372,12 +391,31 @@ export function AppShell({
   );
 
   function renderSidebar(isMobile: boolean) {
+    const isLightSidebar = uiMode === 'light';
+    const isCompactMode = uiMode === 'compact';
     const collapsed = !isMobile && sidebarCollapsed;
+
+    const sidebarBgClass = isLightSidebar
+      ? 'bg-white text-slate-700 border-r border-slate-200 dark:bg-[#111C33] dark:text-slate-200 dark:border-[#223559]'
+      : isCompactMode
+        ? 'bg-[#0F1A3C] text-slate-200'
+        : 'bg-[#172554] text-slate-200';
+
+    const headerBorderClass = isLightSidebar
+      ? 'border-b border-slate-200 dark:border-[#223559]'
+      : 'border-b border-white/10';
+
+    const footerClass = isLightSidebar
+      ? 'border-t border-slate-200 bg-slate-50/80 text-slate-500 dark:border-[#223559] dark:bg-[#0D172B] dark:text-slate-400'
+      : isCompactMode
+        ? 'border-t border-white/10 bg-[#0B1430] text-slate-400'
+        : 'border-t border-white/10 bg-[#111D44] text-slate-400';
+
     return (
-      <div className="flex flex-col h-full bg-[#172554] text-slate-200 select-none">
+      <div className={`flex flex-col h-full select-none transition-colors duration-150 ${sidebarBgClass}`}>
         {/* Brand Header */}
         <div
-          className={`py-3.5 border-b border-white/10 flex items-center shrink-0 ${
+          className={`py-3.5 flex items-center shrink-0 ${headerBorderClass} ${
             collapsed ? 'px-2 justify-center' : 'px-4 justify-between gap-2'
           }`}
         >
@@ -387,14 +425,18 @@ export function AppShell({
               onClick={toggleSidebarCollapse}
               title="Expand sidebar"
               aria-label="Expand sidebar"
-              className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center text-white font-bold text-[13px] tracking-tight cursor-pointer transition-colors"
+              className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-[13px] tracking-tight cursor-pointer transition-colors ${
+                isLightSidebar
+                  ? 'bg-[#172554] text-white hover:bg-[#1D4ED8]'
+                  : 'bg-white/10 hover:bg-white/15 text-white'
+              }`}
             >
               US
             </button>
           ) : (
             <BrandMark
               height={34}
-              light
+              light={!isLightSidebar}
               tagline={settings.tagline || 'Customized Printing Solutions'}
             />
           )}
@@ -404,7 +446,11 @@ export function AppShell({
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Close navigation menu"
-              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                isLightSidebar
+                  ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-white/10'
+                  : 'text-slate-300 hover:text-white hover:bg-white/10'
+              }`}
             >
               <X className="w-5 h-5" />
             </button>
@@ -414,9 +460,9 @@ export function AppShell({
         {/* Navigation Groups */}
         <nav
           aria-label="Main navigation"
-          className={`flex-1 overflow-y-auto erp-scroll-dark py-3.5 ${
-            collapsed ? 'px-2 space-y-2.5' : 'px-3 space-y-4'
-          }`}
+          className={`flex-1 overflow-y-auto py-3.5 ${
+            isLightSidebar ? 'erp-scroll' : 'erp-scroll-dark'
+          } ${collapsed ? 'px-2 space-y-2' : 'px-3 space-y-3.5'}`}
         >
           {NAV_GROUPS.map((group) => {
             const items = visibleNavItems.filter((it) => it.group === group);
@@ -431,7 +477,11 @@ export function AppShell({
                     type="button"
                     onClick={() => toggleGroup(group)}
                     aria-expanded={isExpanded}
-                    className="w-full flex items-center justify-between px-2.5 py-1 text-[10.5px] font-semibold tracking-[0.07em] uppercase text-blue-200/75 hover:text-white transition-colors cursor-pointer rounded"
+                    className={`w-full flex items-center justify-between px-2.5 py-1 text-[10.5px] font-semibold tracking-[0.07em] uppercase transition-colors cursor-pointer rounded ${
+                      isLightSidebar
+                        ? 'text-slate-400 hover:text-[#172554] dark:text-blue-200/75 dark:hover:text-white'
+                        : 'text-blue-200/70 hover:text-white'
+                    }`}
                   >
                     <span>{group}</span>
                     <ChevronDown
@@ -443,7 +493,12 @@ export function AppShell({
                 )}
 
                 {!isOverview && collapsed && (
-                  <div className="mx-2 my-1.5 border-t border-white/10" aria-hidden="true" />
+                  <div
+                    className={`mx-2 my-1.5 border-t ${
+                      isLightSidebar ? 'border-slate-200 dark:border-white/10' : 'border-white/10'
+                    }`}
+                    aria-hidden="true"
+                  />
                 )}
 
                 {isExpanded && (
@@ -453,6 +508,23 @@ export function AppShell({
                       const isActive =
                         activeModule === item.id ||
                         (item.id === 'customers' && activeModule === 'customer-profile');
+
+                      const activeClass = isLightSidebar
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8] font-semibold ring-1 ring-inset ring-[#DBEAFE] dark:bg-[#1D4ED8] dark:text-white dark:ring-0'
+                        : 'bg-[#1D4ED8] text-white font-semibold shadow-[0_1px_2px_rgba(15,26,60,0.45),inset_0_1px_0_rgba(255,255,255,0.16)]';
+
+                      const inactiveClass = isLightSidebar
+                        ? 'text-slate-600 font-medium hover:text-[#172554] hover:bg-slate-100/80 dark:text-slate-200/90 dark:hover:text-white dark:hover:bg-white/[0.08]'
+                        : 'text-slate-200/90 font-medium hover:text-white hover:bg-white/[0.08]';
+
+                      const iconClass = isActive
+                        ? isLightSidebar
+                          ? 'text-[#1D4ED8] dark:text-white'
+                          : 'text-white'
+                        : isLightSidebar
+                          ? 'text-slate-400 dark:text-blue-200/75'
+                          : 'text-blue-200/75';
+
                       return (
                         <button
                           key={item.id}
@@ -460,25 +532,21 @@ export function AppShell({
                           onClick={() => handleNavClick(item.id)}
                           aria-current={isActive ? 'page' : undefined}
                           title={collapsed ? item.label : undefined}
-                          className={`relative w-full flex items-center rounded-lg text-[13.5px] transition-all duration-150 cursor-pointer ${
-                            collapsed ? 'justify-center p-2.5' : 'gap-3 px-3 py-2 text-left'
+                          className={`relative w-full flex items-center rounded-lg transition-all duration-150 cursor-pointer ${
+                            isCompactMode ? 'text-[13px]' : 'text-[13.5px]'
                           } ${
-                            isActive
-                              ? 'bg-[#1D4ED8] text-white font-semibold shadow-[0_1px_2px_rgba(15,26,60,0.4),inset_0_1px_0_rgba(255,255,255,0.14)]'
-                              : 'text-slate-200/90 font-medium hover:text-white hover:bg-white/[0.08]'
-                          }`}
+                            collapsed ? 'justify-center p-2.5' : 'gap-3 px-3 py-2 text-left'
+                          } ${isActive ? activeClass : inactiveClass}`}
                         >
                           {isActive && !collapsed && (
                             <span
                               aria-hidden="true"
-                              className="w-[3px] h-5 rounded-full bg-[#93C5FD] absolute left-1 top-1/2 -translate-y-1/2"
+                              className={`w-[3px] h-5 rounded-full absolute left-1 top-1/2 -translate-y-1/2 ${
+                                isLightSidebar ? 'bg-[#1D4ED8] dark:bg-[#93C5FD]' : 'bg-[#93C5FD]'
+                              }`}
                             />
                           )}
-                          <Icon
-                            className={`w-[17px] h-[17px] shrink-0 transition-colors ${
-                              isActive ? 'text-white' : 'text-blue-200/75'
-                            }`}
-                          />
+                          <Icon className={`w-[17px] h-[17px] shrink-0 transition-colors ${iconClass}`} />
                           {!collapsed && (
                             <span className="truncate whitespace-nowrap">{item.label}</span>
                           )}
@@ -494,16 +562,24 @@ export function AppShell({
 
         {/* Sidebar Footer */}
         <div
-          className={`border-t border-white/10 text-[12px] text-slate-400 shrink-0 bg-[#111D44] ${
+          className={`text-[12px] shrink-0 ${footerClass} ${
             collapsed ? 'p-2 flex justify-center' : 'px-3.5 py-3 flex items-center justify-between gap-2'
           }`}
         >
           {!collapsed && (
             <div className="min-w-0">
-              <div className="font-semibold text-slate-100 truncate">
+              <div
+                className={`font-semibold truncate ${
+                  isLightSidebar ? 'text-[#172554] dark:text-slate-100' : 'text-slate-100'
+                }`}
+              >
                 {settings.company_name || 'US PRINTINGS'}
               </div>
-              <div className="mt-0.5 truncate text-[11px] text-blue-200/80">
+              <div
+                className={`mt-0.5 truncate text-[11px] ${
+                  isLightSidebar ? 'text-slate-500 dark:text-blue-200/80' : 'text-blue-200/80'
+                }`}
+              >
                 Commercial ERP · {settings.currency || 'PKR'}
               </div>
             </div>
@@ -514,7 +590,11 @@ export function AppShell({
               onClick={toggleSidebarCollapse}
               title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer transition-colors shrink-0"
+              className={`p-2 rounded-lg cursor-pointer transition-colors shrink-0 ${
+                isLightSidebar
+                  ? 'text-slate-500 hover:text-[#172554] hover:bg-slate-200/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-white/10'
+                  : 'text-slate-300 hover:text-white hover:bg-white/10'
+              }`}
             >
               {collapsed ? (
                 <PanelLeftOpen className="w-4 h-4" />
@@ -530,11 +610,11 @@ export function AppShell({
 
   return (
     <div className="min-h-screen h-[100dvh] w-full flex overflow-hidden bg-[#F8FAFC] dark:bg-[#0B1220] transition-colors duration-150">
-      {/* Desktop Collapsible Navy Sidebar */}
+      {/* Desktop Collapsible Sidebar (adapts to Executive Navy / Light Studio / Compact Command) */}
       <aside
-        className={`hidden lg:block shrink-0 h-full border-r border-[#0F1A3C] transition-[width] duration-200 ease-out ${
-          sidebarCollapsed ? 'w-[72px]' : 'w-[260px]'
-        }`}
+        className={`hidden lg:block shrink-0 h-full transition-[width] duration-200 ease-out ${
+          uiMode === 'light' ? '' : 'border-r border-[#0F1A3C]'
+        } ${sidebarCollapsed ? (uiMode === 'compact' ? 'w-[68px]' : 'w-[72px]') : uiMode === 'compact' ? 'w-[236px]' : 'w-[258px]'}`}
       >
         {renderSidebar(false)}
       </aside>
@@ -597,7 +677,34 @@ export function AppShell({
               {searchDropdown}
             </div>
 
-            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+            <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+              {/* 3-Mode Master UI Theme Switcher */}
+              <div
+                role="group"
+                aria-label="Interface layout mode"
+                className="hidden xl:flex items-center bg-slate-100/90 dark:bg-[#162440] border border-slate-200/90 dark:border-[#2E4673] rounded-lg p-0.5 gap-0.5 shrink-0 mr-1"
+              >
+                {UI_THEME_OPTIONS.map((opt) => {
+                  const active = uiMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSelectUiMode(opt.id)}
+                      title={opt.description}
+                      aria-pressed={active}
+                      className={`px-2.5 py-1 text-[11.5px] font-semibold rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#172554] text-white shadow-sm dark:bg-[#1D4ED8]'
+                          : 'text-slate-600 hover:text-[#172554] dark:text-slate-300 dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Mobile Search Toggle */}
               <button
                 type="button"

@@ -1493,7 +1493,7 @@ export function registerBulkRoutes(router: Router): void {
   );
 
   // ---------------- SALARIES ----------------
-  router.post('/bulk/salaries/edit', requirePermission('salaries.view'), (req: Request, res: Response) => {
+  router.post('/bulk/salaries/edit', requirePermission('salaries.edit'), (req: Request, res: Response) => {
     const parsed = salariesBulkEditSchema.safeParse(req.body);
     if (!parsed.success) { zodErr(res, parsed.error); return; }
     const { ids, updates } = parsed.data;
@@ -1502,13 +1502,22 @@ export function registerBulkRoutes(router: Router): void {
       const result = withTransaction((tx) => {
         const ph = ids.map(() => '?').join(',');
         const rows = tx
-          .prepare(`SELECT id, notes FROM salary_payments WHERE id IN (${ph})`)
-          .all(...ids) as Array<{ id: number; notes: string }>;
+          .prepare(`SELECT id, notes, month_label, COALESCE(is_locked, 0) AS is_locked FROM salary_payments WHERE id IN (${ph})`)
+          .all(...ids) as Array<{ id: number; notes: string; month_label: string; is_locked: number }>;
 
         const updatedIds: number[] = [];
+        const skipped: SkippedItem[] = [];
         const foundIds = new Set<number>();
         for (const row of rows) {
           foundIds.add(Number(row.id));
+          if (Number(row.is_locked || 0) === 1) {
+            skipped.push({
+              id: row.id,
+              label: `${row.month_label || `#${row.id}`}`,
+              reason: 'Locked payroll record cannot be edited. Unlock it first.',
+            });
+            continue;
+          }
           const sets: string[] = [];
           const params: Array<string | number | null> = [];
           if (updates.payment_method !== undefined) {
@@ -1527,9 +1536,11 @@ export function registerBulkRoutes(router: Router): void {
           tx.prepare(`UPDATE salary_payments SET ${sets.join(', ')} WHERE id = ?`).run(...params);
           updatedIds.push(row.id);
         }
-        const skipped: SkippedItem[] = ids
-          .filter((id) => !foundIds.has(id))
-          .map((id) => ({ id, label: `#${id}`, reason: 'Salary record not found' }));
+        for (const id of ids) {
+          if (!foundIds.has(id)) {
+            skipped.push({ id, label: `#${id}`, reason: 'Salary record not found' });
+          }
+        }
 
         if (req.authUser && updatedIds.length > 0) {
           writeAuditLog(
@@ -1548,7 +1559,7 @@ export function registerBulkRoutes(router: Router): void {
     }
   });
 
-  router.post('/bulk/salaries/delete', requirePermission('salaries.view'), (req: Request, res: Response) => {
+  router.post('/bulk/salaries/delete', requirePermission('salaries.edit'), (req: Request, res: Response) => {
     const parsed = bulkDeleteSchema.safeParse(req.body);
     if (!parsed.success) { zodErr(res, parsed.error); return; }
     const { ids } = parsed.data;
@@ -1560,13 +1571,21 @@ export function registerBulkRoutes(router: Router): void {
         for (const id of ids) {
           const existing = tx
             .prepare(
-              `SELECT sp.id, sp.month_label, sp.amount, sp.status, e.full_name
+              `SELECT sp.id, sp.month_label, sp.amount, sp.status, COALESCE(sp.is_locked, 0) AS is_locked, e.full_name
                FROM salary_payments sp JOIN employees e ON e.id = sp.employee_id
                WHERE sp.id = ?`
             )
-            .get(id) as { id: number; month_label: string; amount: number; status: string; full_name: string } | undefined;
+            .get(id) as { id: number; month_label: string; amount: number; status: string; is_locked: number; full_name: string } | undefined;
           if (!existing) {
             skipped.push({ id, label: `#${id}`, reason: 'Salary record not found' });
+            continue;
+          }
+          if (Number(existing.is_locked || 0) === 1) {
+            skipped.push({
+              id,
+              label: `${existing.full_name} (${existing.month_label})`,
+              reason: 'Locked payroll record cannot be deleted. Unlock it first.',
+            });
             continue;
           }
           if (Number(existing.amount || 0) > 0 || existing.status === 'Paid') {

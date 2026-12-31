@@ -2586,6 +2586,14 @@ export function exportSupplierLedgerPDF(
 // D. STAFF & PAYROLL DOCUMENTS
 // =========================================================================
 
+function detectJsPdfImageFormat(dataUrl?: string): 'JPEG' | 'PNG' | 'WEBP' | null {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+  if (dataUrl.startsWith('data:image/png')) return 'PNG';
+  if (dataUrl.startsWith('data:image/webp')) return 'WEBP';
+  if (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) return 'JPEG';
+  return null;
+}
+
 export function exportEmployeeProfilePDF(
   employee: Employee,
   salaries: SalaryPayment[],
@@ -2599,29 +2607,59 @@ export function exportEmployeeProfilePDF(
 
   drawBrandHeader(doc, 'Employee Profile', settings, employee.employee_code);
 
+  let sectionStartY = PDF_CONTENT_START_Y;
+  const imgFmt = detectJsPdfImageFormat(employee.photo_data_url);
+  if (imgFmt && employee.photo_data_url) {
+    try {
+      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(248, 250, 252);
+      doc.roundedRect(36, sectionStartY, 68, 68, 6, 6, 'FD');
+      doc.addImage(employee.photo_data_url, imgFmt, 39, sectionStartY + 3, 62, 62, undefined, 'FAST');
+      doc.setFontSize(15);
+      doc.setTextColor(27, 54, 93);
+      doc.text(employee.full_name, 118, sectionStartY + 22);
+      doc.setFontSize(9.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text([employee.designation, employee.department].filter(Boolean).join('  |  ') || '—', 118, sectionStartY + 39);
+      doc.setFontSize(8.5);
+      doc.text(
+        `ID: ${employee.employee_code}   |   Status: ${employee.employment_status || (employee.is_active === 1 ? 'Active' : 'Inactive')}`,
+        118,
+        sectionStartY + 55
+      );
+      sectionStartY += 82;
+    } catch {
+      // ignore invalid image payload and continue PDF export cleanly
+    }
+  }
+
   const profileRows: Array<[string, string]> = [
-    ['Employee Code', employee.employee_code],
+    ['Employee ID', employee.employee_code],
     ['Full Name', employee.full_name],
+    ["Father's Name", employee.pii_restricted ? 'Restricted' : employee.father_name || '—'],
+    ['CNIC Number', employee.pii_restricted ? 'Restricted' : employee.cnic || '—'],
+    ['Date of Birth', employee.pii_restricted ? 'Restricted' : (employee.date_of_birth ? formatDisplayDate(employee.date_of_birth, dateFormat) : '—')],
     ['Designation', employee.designation],
     ['Department', employee.department],
     ['Phone', employee.phone || '—'],
-    ['Emergency Contact', employee.emergency_contact || '—'],
-    ['Address', employee.address || '—'],
+    ['Email Address', employee.pii_restricted ? 'Restricted' : employee.email || '—'],
+    ['Emergency Contact', employee.pii_restricted ? 'Restricted' : employee.emergency_contact || '—'],
+    ['Home Address', employee.pii_restricted ? 'Restricted' : employee.address || '—'],
     ['Joining Date', formatDisplayDate(employee.joining_date, dateFormat)],
     ['Salary Type', employee.salary_type || 'Monthly'],
-    ['Employment Status', employee.is_active === 1 ? 'Active' : 'Inactive'],
+    ['Employment Status', employee.employment_status || (employee.is_active === 1 ? 'Active' : 'Inactive')],
   ];
   if (showSalary) {
-    profileRows.push(['Monthly Base Salary', formatCurrency(employee.monthly_salary, currency)]);
+    profileRows.push(['Basic Salary', formatCurrency(employee.monthly_salary, currency)]);
   }
   if (employee.notes) profileRows.push(['Notes', employee.notes]);
 
-  const infoY = drawReportSectionTitle(doc, 'Employee Information', PDF_CONTENT_START_Y);
+  const infoY = drawReportSectionTitle(doc, 'Employee Information', sectionStartY);
   renderStyledTable(doc, {
     startY: infoY,
     head: [['Field', 'Information']],
     body: profileRows,
-    styles: { fontSize: 8.6, cellPadding: 5.8 },
+    styles: { fontSize: 8.6, cellPadding: 5.5 },
     columnStyles: {
       0: { fontStyle: 'bold', cellWidth: 165, textColor: PDF_COLORS.muted },
       1: { cellWidth: 358 },
@@ -2673,9 +2711,29 @@ export function exportSalarySlipPDF(
     salary.status
   );
 
+  let slipStartY = PDF_CONTENT_START_Y;
+  const slipImgFmt = detectJsPdfImageFormat(salary.employee_photo_data_url);
+  if (slipImgFmt && salary.employee_photo_data_url) {
+    try {
+      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(248, 250, 252);
+      doc.roundedRect(36, slipStartY, 50, 50, 5, 5, 'FD');
+      doc.addImage(salary.employee_photo_data_url, slipImgFmt, 38, slipStartY + 2, 46, 46, undefined, 'FAST');
+      doc.setFontSize(12);
+      doc.setTextColor(27, 54, 93);
+      doc.text(`${salary.employee_name || 'Employee'}${salary.employee_code ? ` (${salary.employee_code})` : ''}`, 96, slipStartY + 20);
+      doc.setFontSize(8.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text([salary.designation, salary.department].filter(Boolean).join('  |  ') || '—', 96, slipStartY + 36);
+      slipStartY += 60;
+    } catch {
+      // ignore invalid image payload and continue PDF export cleanly
+    }
+  }
+
   const infoEndY = drawInfoPanel(
     doc,
-    PDF_CONTENT_START_Y,
+    slipStartY,
     [
       {
         heading: 'Employee',
@@ -2690,8 +2748,12 @@ export function exportSalarySlipPDF(
         align: 'right',
         lines: [
           { label: 'Salary Month', value: salary.month_label, bold: true, color: PDF_COLORS.text },
+          { label: 'Working Days', value: String(salary.working_days || 26) },
           { label: 'Payment Date', value: formatDisplayDate(salary.payment_date, dateFormat) },
           { label: 'Method', value: salary.payment_method || 'Bank Transfer' },
+          ...(salary.approval_status
+            ? [{ label: 'Approval', value: `${salary.approval_status}${salary.is_locked ? ' (Locked)' : ''}` }]
+            : []),
         ],
       },
     ],
@@ -2779,7 +2841,26 @@ export function exportSalarySlipPDF(
   if (isDaily && hasAttendance) {
     slipRows.push(['Earned Salary (After Attendance)', formatCurrency(earnedBase, currency)]);
   }
-  if (otHours > 0 || otAmt > 0) {
+  const normalOtHrs = Number(salary.normal_ot_hours || 0);
+  const normalOtRate = Number(salary.normal_ot_rate || 0);
+  const normalOtAmt = Number(salary.normal_ot_amount || 0);
+  const holidayOtHrs = Number(salary.holiday_ot_hours || 0);
+  const holidayOtRate = Number(salary.holiday_ot_rate || 0);
+  const holidayOtAmt = Number(salary.holiday_ot_amount || 0);
+  if (normalOtHrs > 0 || holidayOtHrs > 0) {
+    if (normalOtHrs > 0 || normalOtAmt > 0) {
+      slipRows.push([
+        `Normal Overtime (${normalOtHrs} hrs${normalOtRate > 0 ? ` × ${formatCurrency(normalOtRate, currency)}/hr` : ''})`,
+        `+ ${formatCurrency(normalOtAmt, currency)}`,
+      ]);
+    }
+    if (holidayOtHrs > 0 || holidayOtAmt > 0) {
+      slipRows.push([
+        `Holiday Overtime (${holidayOtHrs} hrs${holidayOtRate > 0 ? ` × ${formatCurrency(holidayOtRate, currency)}/hr` : ''})`,
+        `+ ${formatCurrency(holidayOtAmt, currency)}`,
+      ]);
+    }
+  } else if (otHours > 0 || otAmt > 0) {
     slipRows.push([
       `Overtime (${otHours} hrs${otRate > 0 ? ` × ${formatCurrency(otRate, currency)}/hr` : ''})${salary.ot_manual ? ' [Manual]' : ''}`,
       `+ ${formatCurrency(otAmt, currency)}`,
@@ -2797,9 +2878,14 @@ export function exportSalarySlipPDF(
       `${manualAdj >= 0 ? '+ ' : '- '}${formatCurrency(Math.abs(manualAdj), currency)}`,
     ]);
   }
-  if (lateMins > 0 || lateDed > 0) {
+  if (lateMins > 0 || lateDed > 0 || Number(salary.late_days || 0) > 0) {
+    const lateDetail = [
+      `${lateMins} min`,
+      Number(salary.late_days || 0) > 0 ? `${salary.late_days} day(s)` : '',
+      salary.late_deduction_mode ? salary.late_deduction_mode.replace('_', ' ') : '',
+    ].filter(Boolean).join(', ');
     slipRows.push([
-      `Less: Late Coming Deduction (${lateMins} min)${salary.late_deduction_manual ? ' [Manual]' : ''}`,
+      `Less: Late Coming Deduction (${lateDetail})${salary.late_deduction_manual ? ' [Manual]' : ''}`,
       `- ${formatCurrency(lateDed, currency)}`,
     ]);
   }

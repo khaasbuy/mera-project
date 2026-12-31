@@ -152,6 +152,19 @@ html.dark .erp-card {
 /* Screen-only enterprise UI harmonization across all ERP modules (preserves exact palette & print fidelity) */
 @layer components {
   @media screen {
+    /* Upgrade clunky monospace data cells/IDs/amounts/dates/phones to crisp Plus Jakarta Sans tabular numerals */
+    .erp-workspace .font-mono {
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums lining-nums;
+      letter-spacing: -0.008em;
+    }
+
+    /* Preserve real monospace strictly for code/preformatted snippets */
+    .erp-workspace pre,
+    .erp-workspace code {
+      font-family: var(--font-mono);
+    }
+
     /* Crisp subtle elevation & hairline precision on module cards/panels */
     .erp-workspace .bg-white.border.rounded-xl,
     .erp-workspace .bg-white.border.rounded-2xl {
@@ -160,23 +173,26 @@ html.dark .erp-card {
 
     /* Refined enterprise heading balance & crispness */
     .erp-workspace h2 {
-      letter-spacing: -0.02em;
+      letter-spacing: -0.022em;
       text-wrap: balance;
+    }
+
+    .erp-workspace h3 {
+      letter-spacing: -0.015em;
     }
 
     /* Elevated enterprise data tables across all modules */
     .erp-workspace table {
       border-collapse: collapse;
-      font-feature-settings: "tnum" 1;
+      font-variant-numeric: tabular-nums lining-nums;
     }
 
     .erp-workspace table thead th {
-      font-size: 0.735rem;
+      font-size: 0.72rem;
       font-weight: 600;
-      letter-spacing: 0.025em;
-      color: var(--theme-text-muted);
-      border-bottom-color: var(--theme-border);
+      letter-spacing: 0.02em;
       white-space: nowrap;
+      border-bottom-width: 1px;
     }
 
     .erp-workspace table tbody td {
@@ -188,11 +204,79 @@ html.dark .erp-card {
     }
 
     .erp-workspace table tbody tr:hover {
-      background-color: rgba(29, 78, 216, 0.03);
+      background-color: rgba(29, 78, 216, 0.038);
     }
 
     html.dark .erp-workspace table tbody tr:hover {
       background-color: #162440;
+    }
+
+    /* ---- MODE 1: EXECUTIVE NAVY (Default) — Sharp Navy Table Headers & Balanced Spacing ---- */
+    html:not([data-ui-mode="light"]) .erp-workspace table thead tr,
+    html[data-ui-mode="executive"] .erp-workspace table thead tr {
+      background-color: #172554;
+      border-bottom-color: #0F1A3C;
+    }
+
+    html:not([data-ui-mode="light"]) .erp-workspace table thead th,
+    html[data-ui-mode="executive"] .erp-workspace table thead th {
+      color: #F8FAFC;
+      border-bottom-color: #0F1A3C;
+    }
+
+    html:not([data-ui-mode="light"]) .erp-workspace table thead th button,
+    html[data-ui-mode="executive"] .erp-workspace table thead th button {
+      color: #E2E8F0;
+    }
+
+    html:not([data-ui-mode="light"]) .erp-workspace table thead th svg,
+    html[data-ui-mode="executive"] .erp-workspace table thead th svg {
+      color: #CBD5E1;
+    }
+
+    html:not([data-ui-mode="light"]) .erp-workspace table thead input[type="checkbox"],
+    html[data-ui-mode="executive"] .erp-workspace table thead input[type="checkbox"] {
+      border-color: rgba(255, 255, 255, 0.55);
+      background-color: rgba(255, 255, 255, 0.12);
+    }
+
+    /* ---- MODE 2: LIGHT STUDIO — Airy Daylight Header & Soft Hairline Slate Tables ---- */
+    html[data-ui-mode="light"] .erp-workspace table thead tr {
+      background-color: #F1F5F9;
+      border-bottom-color: #E2E8F0;
+    }
+
+    html[data-ui-mode="light"] .erp-workspace table thead th {
+      color: #172554;
+      border-bottom-color: #E2E8F0;
+    }
+
+    html[data-ui-mode="light"] .erp-workspace table tbody tr:hover {
+      background-color: rgba(239, 246, 255, 0.85);
+    }
+
+    /* ---- MODE 3: COMPACT COMMAND ERP — High-Density Workspace & Sharp Deep Navy Headers ---- */
+    html[data-ui-mode="compact"] .erp-workspace {
+      padding: 0.875rem 1rem;
+    }
+
+    html[data-ui-mode="compact"] .erp-workspace table thead tr {
+      background-color: #0F1A3C;
+      border-bottom-color: #0F1A3C;
+    }
+
+    html[data-ui-mode="compact"] .erp-workspace table thead th {
+      padding-top: 0.48rem;
+      padding-bottom: 0.48rem;
+      font-size: 0.69rem;
+      color: #F8FAFC;
+      letter-spacing: 0.025em;
+    }
+
+    html[data-ui-mode="compact"] .erp-workspace table tbody td {
+      padding-top: 0.42rem;
+      padding-bottom: 0.42rem;
+      font-size: 0.785rem;
     }
 
     /* Crisp, comfortable enterprise form controls across all modules */
@@ -237,9 +321,28 @@ html.dark .erp-card {
       transform: translateY(0.5px);
     }
 
-    /* Crisp table header background in light mode */
-    .erp-workspace table thead tr {
-      background-color: #F8FAFC;
+    /* Preserve dark-mode table header polarity inside workspace */
+    html.dark .erp-workspace table thead tr {
+      background-color: #13203B;
+      border-bottom-color: #223559;
+    }
+
+    html.dark .erp-workspace table thead th {
+      color: #CBD5E1;
+      border-bottom-color: #223559;
+    }
+
+    /* Keep white preview/print cards inside workspace unaffected by dark table header rules */
+    .erp-workspace .thermal-slip-preview table thead tr,
+    .erp-workspace .print-preview-sheet table thead tr {
+      background-color: #F1F5F9;
+      border-bottom-color: #CBD5E1;
+    }
+
+    .erp-workspace .thermal-slip-preview table thead th,
+    .erp-workspace .print-preview-sheet table thead th {
+      color: #1E293B;
+      border-bottom-color: #CBD5E1;
     }
   }
 }

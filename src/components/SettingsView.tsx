@@ -17,6 +17,7 @@ import {
   type AttendanceSettingsConfig,
 } from '../lib/attendanceMath';
 import { formatCurrency } from '../lib/erpMath';
+import { UI_THEME_OPTIONS, type UiThemeMode } from '../lib/uiTheme';
 import type { CompanySettings, DocumentSequence, Employee, LanInfo, MasterDataKey, MasterDataRecord, PaymentMethodConfig, SystemHealth } from '../types/erp';
 
 const MASTER_TABS: Array<{ key: MasterDataKey; label: string; singular: string; hint: string }> = [
@@ -34,6 +35,8 @@ const MASTER_TABS: Array<{ key: MasterDataKey; label: string; singular: string; 
 
 interface SettingsViewProps {
   settings: CompanySettings;
+  uiMode?: UiThemeMode;
+  onChangeUiMode?: (mode: UiThemeMode) => void;
   initialTab?: 'company' | 'documents' | 'attendance' | 'database' | 'master-data';
   initialMasterKey?: MasterDataKey;
   onSettingsSaved: (updated: CompanySettings) => void;
@@ -42,6 +45,8 @@ interface SettingsViewProps {
 
 export function SettingsView({
   settings,
+  uiMode = 'executive',
+  onChangeUiMode,
   initialTab = 'company',
   initialMasterKey = 'machine_categories',
   onSettingsSaved,
@@ -330,7 +335,7 @@ export function SettingsView({
         {([
           { id: 'company', label: 'Company & Branding' },
           { id: 'documents', label: 'Currency & Prefixes' },
-          { id: 'attendance', label: 'Attendance Settings' },
+          { id: 'attendance', label: 'Employee & Payroll Settings' },
           { id: 'master-data', label: 'Master Data Tables' },
           { id: 'database', label: 'Database & Printer' },
         ] as const).map((tab) => (
@@ -500,6 +505,63 @@ export function SettingsView({
                 />
               </div>
 
+              {onChangeUiMode && (
+                <div className="md:col-span-3 pt-2">
+                  <label className="block text-[13px] font-semibold text-[#172554] dark:text-slate-100 mb-2">
+                    Master Interface Mode (3-in-1 Theme Switcher)
+                  </label>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {UI_THEME_OPTIONS.map((opt) => {
+                      const active = uiMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            onChangeUiMode(opt.id);
+                            onToast(`Switched theme to ${opt.label}.`, 'success');
+                          }}
+                          className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-[#EFF6FF] border-[#1D4ED8] ring-1 ring-[#1D4ED8] dark:bg-blue-500/15 dark:border-blue-400'
+                              : 'bg-white border-slate-200 hover:border-[#1D4ED8]/40 dark:bg-[#111C33] dark:border-[#223559]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <span className="text-[13.5px] font-bold text-[#172554] dark:text-slate-100">
+                              {opt.label}
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                active ? 'text-[#1D4ED8] dark:text-blue-400' : 'text-slate-400'
+                              }`}
+                            >
+                              {active ? 'Active' : 'Select'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 mb-2" aria-hidden="true">
+                            <span
+                              className={`h-3 w-7 rounded-sm border ${
+                                opt.id === 'light'
+                                  ? 'bg-white border-slate-300'
+                                  : opt.id === 'compact'
+                                    ? 'bg-[#0F1A3C] border-[#0F1A3C]'
+                                    : 'bg-[#172554] border-[#172554]'
+                              }`}
+                            />
+                            <span className="h-3 w-7 rounded-sm bg-[#1D4ED8]" />
+                            <span className="h-3 flex-1 rounded-sm bg-[#F8FAFC] border border-slate-200" />
+                          </div>
+                          <p className="text-[12px] text-slate-600 dark:text-slate-400 leading-snug">
+                            {opt.description}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {([
                 ['prefix_customer', 'Customer ID Prefix'],
                 ['prefix_job_order', 'Job Order Prefix'],
@@ -607,116 +669,558 @@ export function SettingsView({
             const netExpected = grossSpan > 0 ? Math.max(0, grossSpan - (grossSpan > Math.max(240, attCfg.breakMinutes) ? attCfg.breakMinutes : 0)) : 0;
             const lateCutoffMins = (startMins + attCfg.graceMinutes) % 1440;
             const lateCutoffHHMM = `${String(Math.floor(lateCutoffMins / 60)).padStart(2, '0')}:${String(lateCutoffMins % 60).padStart(2, '0')}`;
+            const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+            const selectedHolidays = new Set(
+              String(form.attendance_weekly_holidays || 'Sunday')
+                .split(',')
+                .map((d) => d.trim())
+                .filter(Boolean)
+            );
+            const toggleHoliday = (day: string) => {
+              const next = new Set(selectedHolidays);
+              if (next.has(day)) next.delete(day);
+              else next.add(day);
+              setForm({
+                ...form,
+                attendance_weekly_holidays: weekDays.filter((d) => next.has(d)).join(','),
+              });
+            };
+            const lateMode = form.late_deduction_mode || 'per_minute';
+            const currency = form.currency || 'PKR';
 
             return (
-              <div className="space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div className="space-y-6">
+                {/* 1. Office Timing & Weekly Holidays */}
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+                    <div>
+                      <h3 className="text-[15.5px] font-semibold text-slate-900 flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-[#1D4ED8]" />
+                        Office Timing, Working Hours &amp; Weekly Holidays
+                      </h3>
+                      <p className="text-[12.5px] text-slate-500 mt-0.5">
+                        Global defaults for all employees. Individual settings in each Employee Profile override these without affecting others.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Office Start Time</label>
+                      <TimePicker12Hour
+                        value={form.attendance_office_start || '09:00'}
+                        onChange={(val) => setForm({ ...form, attendance_office_start: val || '09:00' })}
+                        ariaLabel="Office start time"
+                        defaultHour="09"
+                        defaultMinute="00"
+                        defaultPeriod="AM"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Office End Time</label>
+                      <TimePicker12Hour
+                        value={form.attendance_office_end || '17:00'}
+                        onChange={(val) => setForm({ ...form, attendance_office_end: val || '17:00' })}
+                        ariaLabel="Office end time"
+                        defaultHour="05"
+                        defaultMinute="00"
+                        defaultPeriod="PM"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Break Duration (minutes)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={480}
+                        step={5}
+                        value={form.attendance_break_minutes ?? '0'}
+                        onChange={(e) => setForm({ ...form, attendance_break_minutes: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Late Grace Period (minutes)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={240}
+                        step={1}
+                        value={form.attendance_grace_minutes ?? '15'}
+                        onChange={(e) => setForm({ ...form, attendance_grace_minutes: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Daily Working Hours</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        step={0.5}
+                        value={form.attendance_standard_hours ?? '8'}
+                        onChange={(e) => setForm({ ...form, attendance_standard_hours: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Monthly Working Days</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        step={1}
+                        value={form.salary_working_days ?? '26'}
+                        onChange={(e) => setForm({ ...form, salary_working_days: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                  </div>
+
                   <div>
-                    <h3 className="text-[15.5px] font-semibold text-slate-900 flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-[#1D4ED8]" />
-                      Default Duty Timings &amp; Attendance Rules
-                    </h3>
+                    <label className="block text-[13px] font-medium text-slate-700 mb-2">Weekly Holidays</label>
+                    <div className="flex flex-wrap gap-2">
+                      {weekDays.map((day) => {
+                        const checked = selectedHolidays.has(day);
+                        return (
+                          <label
+                            key={day}
+                            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-[13px] cursor-pointer select-none transition-colors ${
+                              checked
+                                ? 'bg-blue-50 border-[#1D4ED8] text-[#1D4ED8] font-medium'
+                                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleHoliday(day)}
+                              className="accent-[#1D4ED8]"
+                            />
+                            {day}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12.5px]">
+                    <div>
+                      <span className="text-slate-600 block">Default Shift</span>
+                      <span className="font-mono font-bold text-[#172554]">
+                        {formatTime12Hour(attCfg.officeStart)} – {formatTime12Hour(attCfg.officeEnd)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-600 block">Late Marked After</span>
+                      <span className="font-mono font-bold text-amber-700">
+                        {formatTime12Hour(lateCutoffHHMM)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-600 block">Shift Span / Net</span>
+                      <span className="font-mono font-bold text-[#1D4ED8]">
+                        {grossSpan > 0 ? `${formatMinutesDuration(grossSpan)} / ${formatMinutesDuration(netExpected)}` : 'Invalid range'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-600 block">Overtime Starts After</span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        {attCfg.standardHours}h worked
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Salary Calculation Defaults */}
+                <div className="pt-4 border-t border-slate-200 space-y-4">
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-slate-900">Salary Defaults &amp; Approval Workflow</h3>
                     <p className="text-[12.5px] text-slate-500 mt-0.5">
-                      These defaults apply to every employee unless an individual duty schedule is assigned below. Times are stored consistently and shown in 12-hour AM/PM format.
+                      Configure default pay structure (Monthly, Daily, Hourly, or Contract) and approval requirements before finalizing payroll.
                     </p>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Office Start Time</label>
-                    <TimePicker12Hour
-                      value={form.attendance_office_start || '09:00'}
-                      onChange={(val) => setForm({ ...form, attendance_office_start: val || '09:00' })}
-                      ariaLabel="Office start time"
-                      defaultHour="09"
-                      defaultMinute="00"
-                      defaultPeriod="AM"
-                    />
-                    <p className="text-[11.5px] text-slate-500 mt-1">Default shift start (e.g., 09:00 AM)</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Office End Time</label>
-                    <TimePicker12Hour
-                      value={form.attendance_office_end || '17:00'}
-                      onChange={(val) => setForm({ ...form, attendance_office_end: val || '17:00' })}
-                      ariaLabel="Office end time"
-                      defaultHour="05"
-                      defaultMinute="00"
-                      defaultPeriod="PM"
-                    />
-                    <p className="text-[11.5px] text-slate-500 mt-1">Default shift end (e.g., 05:00 PM)</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Break Duration (minutes)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={480}
-                      step={5}
-                      value={form.attendance_break_minutes ?? '0'}
-                      onChange={(e) => setForm({ ...form, attendance_break_minutes: e.target.value })}
-                      className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
-                    />
-                    <p className="text-[11.5px] text-slate-500 mt-1">Deducted automatically on shifts longer than 4 hours</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Grace Period for Late Arrival (minutes)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={240}
-                      step={1}
-                      value={form.attendance_grace_minutes ?? '15'}
-                      onChange={(e) => setForm({ ...form, attendance_grace_minutes: e.target.value })}
-                      className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
-                    />
-                    <p className="text-[11.5px] text-slate-500 mt-1">Arrivals within this grace window are marked On Time</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Standard Working Hours</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={24}
-                      step={0.5}
-                      value={form.attendance_standard_hours ?? '8'}
-                      onChange={(e) => setForm({ ...form, attendance_standard_hours: e.target.value })}
-                      className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
-                    />
-                    <p className="text-[11.5px] text-slate-500 mt-1">Net worked time beyond this counts as Overtime</p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Default Salary Type</label>
+                      <select
+                        value={form.salary_default_type || 'Monthly'}
+                        onChange={(e) => setForm({ ...form, salary_default_type: e.target.value as CompanySettings['salary_default_type'] })}
+                        className="w-full px-3 py-2 text-[13.5px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
+                      >
+                        <option value="Monthly">Monthly Salary</option>
+                        <option value="Daily">Daily Wage</option>
+                        <option value="Hourly">Hourly Rate</option>
+                        <option value="Contract">Contract / Fixed</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-2 flex items-end pb-1.5">
+                      <label className="inline-flex items-center gap-2.5 text-[13.5px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={(form.salary_require_approval ?? '1') === '1'}
+                          onChange={(e) => setForm({ ...form, salary_require_approval: e.target.checked ? '1' : '0' })}
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                        Require explicit admin approval before finalizing &amp; locking monthly payroll
+                      </label>
+                    </div>
                   </div>
                 </div>
 
-                {/* Live Schedule Summary */}
-                <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12.5px]">
-                  <div>
-                    <span className="text-slate-600 block">Default Shift</span>
-                    <span className="font-mono font-bold text-[#172554]">
-                      {formatTime12Hour(attCfg.officeStart)} – {formatTime12Hour(attCfg.officeEnd)}
-                    </span>
+                {/* 3. Late Arrival Deduction Rules */}
+                <div className="pt-4 border-t border-slate-200 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-slate-900">Late Arrival &amp; Deduction Rules</h3>
+                      <p className="text-[12.5px] text-slate-500 mt-0.5">
+                        Configure authorized late deductions applied after the grace period in compliance with company policy and labour laws.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-[13px] font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={(form.late_deduction_enabled ?? '1') === '1'}
+                        onChange={(e) => setForm({ ...form, late_deduction_enabled: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-[#1D4ED8]"
+                      />
+                      Enable Late Deductions
+                    </label>
                   </div>
-                  <div>
-                    <span className="text-slate-600 block">Late Marked After</span>
-                    <span className="font-mono font-bold text-amber-700">
-                      {formatTime12Hour(lateCutoffHHMM)}
-                    </span>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Deduction Rule Mode</label>
+                      <select
+                        value={lateMode}
+                        onChange={(e) => setForm({ ...form, late_deduction_mode: e.target.value as CompanySettings['late_deduction_mode'] })}
+                        className="w-full px-3 py-2 text-[13.5px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
+                      >
+                        <option value="per_minute">Per Minute</option>
+                        <option value="per_hour">Per Hour (rounded up)</option>
+                        <option value="repeated_late">Repeated Late Penalty</option>
+                        <option value="none">No Late Deduction</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Rate per Minute ({currency})</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        value={form.late_rate_per_minute ?? '0'}
+                        onChange={(e) => setForm({ ...form, late_rate_per_minute: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">0 = auto from hourly rate / 60</p>
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Rate per Hour ({currency})</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={form.late_rate_per_hour ?? '0'}
+                        onChange={(e) => setForm({ ...form, late_rate_per_hour: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">0 = auto from employee hourly rate</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[12px] font-medium text-slate-700 mb-1.5">Every N Lates</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={form.repeated_late_count ?? '3'}
+                          onChange={(e) => setForm({ ...form, repeated_late_count: e.target.value })}
+                          className="w-full px-2.5 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[12px] font-medium text-slate-700 mb-1.5">Penalty (Days)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          step={0.5}
+                          value={form.repeated_late_penalty_days ?? '0.5'}
+                          onChange={(e) => setForm({ ...form, repeated_late_penalty_days: e.target.value })}
+                          className="w-full px-2.5 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-slate-600 block">Shift Span / Net</span>
-                    <span className="font-mono font-bold text-[#1D4ED8]">
-                      {grossSpan > 0 ? `${formatMinutesDuration(grossSpan)} / ${formatMinutesDuration(netExpected)}` : 'Invalid range'}
-                    </span>
+                </div>
+
+                {/* 4. Overtime Rates */}
+                <div className="pt-4 border-t border-slate-200 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-slate-900">Overtime Rates &amp; Approval Policy</h3>
+                      <p className="text-[12.5px] text-slate-500 mt-0.5">
+                        Default 2.0× hourly rate aligns with Pakistani labour law (Factories Act 1934). Separate rates apply for normal days vs weekly/public holidays.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-4">
+                      <label className="inline-flex items-center gap-2 text-[13px] font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={(form.overtime_enabled ?? '1') === '1'}
+                          onChange={(e) => setForm({ ...form, overtime_enabled: e.target.checked ? '1' : '0' })}
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                        Enable Overtime
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-[13px] font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={(form.overtime_require_approval ?? '1') === '1'}
+                          onChange={(e) => setForm({ ...form, overtime_require_approval: e.target.checked ? '1' : '0' })}
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                        Require Approval
+                      </label>
+                    </div>
                   </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Normal Day Multiplier (×)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        step={0.25}
+                        value={form.overtime_normal_multiplier ?? '2'}
+                        onChange={(e) => setForm({ ...form, overtime_normal_multiplier: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Holiday Multiplier (×)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        step={0.25}
+                        value={form.overtime_holiday_multiplier ?? '2'}
+                        onChange={(e) => setForm({ ...form, overtime_holiday_multiplier: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Normal OT Flat Rate ({currency}/hr)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={form.overtime_normal_rate_override ?? '0'}
+                        onChange={(e) => setForm({ ...form, overtime_normal_rate_override: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">0 = use multiplier</p>
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Holiday OT Flat Rate ({currency}/hr)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={form.overtime_holiday_rate_override ?? '0'}
+                        onChange={(e) => setForm({ ...form, overtime_holiday_rate_override: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">0 = use multiplier</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5. Leave & Half-Day Policies */}
+                <div className="pt-4 border-t border-slate-200 space-y-4">
                   <div>
-                    <span className="text-slate-600 block">Overtime Starts After</span>
-                    <span className="font-mono font-bold text-emerald-700">
-                      {attCfg.standardHours}h worked
-                    </span>
+                    <h3 className="text-[15px] font-semibold text-slate-900">Leave Quotas &amp; Half-Day Policies</h3>
+                    <p className="text-[12.5px] text-slate-500 mt-0.5">
+                      Annual leave allowances and automatic deduction behavior for Paid, Unpaid, and Half-Day leaves.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Casual Leave / Year</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={365}
+                        value={form.leave_casual_annual_quota ?? '10'}
+                        onChange={(e) => setForm({ ...form, leave_casual_annual_quota: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Sick Leave / Year</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={365}
+                        value={form.leave_sick_annual_quota ?? '8'}
+                        onChange={(e) => setForm({ ...form, leave_sick_annual_quota: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Annual Leave / Year</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={365}
+                        value={form.leave_annual_quota ?? '14'}
+                        onChange={(e) => setForm({ ...form, leave_annual_quota: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Half-Day Deduction</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1}
+                        step={0.1}
+                        value={form.half_day_deduction_factor ?? '0.5'}
+                        onChange={(e) => setForm({ ...form, half_day_deduction_factor: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">0.5 = half daily salary</p>
+                    </div>
+                    <div>
+                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Half-Day Threshold</label>
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={form.half_day_hours_threshold ?? '0.6'}
+                        onChange={(e) => setForm({ ...form, half_day_hours_threshold: e.target.value })}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">Fraction of shift hours</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-6 text-[13px] text-slate-700">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={(form.leave_paid_deducts_salary ?? '0') === '1'}
+                        onChange={(e) => setForm({ ...form, leave_paid_deducts_salary: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-[#1D4ED8]"
+                      />
+                      Paid leave deducts salary (unchecked = 0 deduction)
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={(form.leave_unpaid_deducts_daily ?? '1') === '1'}
+                        onChange={(e) => setForm({ ...form, leave_unpaid_deducts_daily: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-[#1D4ED8]"
+                      />
+                      Unpaid leave deducts applicable daily salary
+                    </label>
+                  </div>
+                </div>
+
+                {/* 6. Bonuses, Advances & Other Deductions */}
+                <div className="pt-4 border-t border-slate-200 space-y-4">
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-slate-900">Bonuses, Salary Advances &amp; Other Deductions</h3>
+                    <p className="text-[12.5px] text-slate-500 mt-0.5">
+                      Default monthly bonuses, advance salary caps, and recurring authorized deductions.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-3">
+                      <label className="inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={(form.bonus_default_enabled ?? '1') === '1'}
+                          onChange={(e) => setForm({ ...form, bonus_default_enabled: e.target.checked ? '1' : '0' })}
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                        Bonus Settings
+                      </label>
+                      <div>
+                        <label className="block text-[12px] text-slate-600 mb-1">Default Bonus Label</label>
+                        <input
+                          type="text"
+                          value={form.bonus_default_label ?? 'Performance Bonus'}
+                          onChange={(e) => setForm({ ...form, bonus_default_label: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-[13px] bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[12px] text-slate-600 mb-1">Default Monthly Amount ({currency})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.bonus_default_amount ?? '0'}
+                          onChange={(e) => setForm({ ...form, bonus_default_amount: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-[13px] font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-3">
+                      <label className="inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={(form.advance_salary_enabled ?? '1') === '1'}
+                          onChange={(e) => setForm({ ...form, advance_salary_enabled: e.target.checked ? '1' : '0' })}
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                        Advance Salary Settings
+                      </label>
+                      <div>
+                        <label className="block text-[12px] text-slate-600 mb-1">Max Advance (% of Basic Salary)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={form.advance_max_percent ?? '50'}
+                          onChange={(e) => setForm({ ...form, advance_max_percent: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-[13px] font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={(form.advance_auto_deduct ?? '1') === '1'}
+                          onChange={(e) => setForm({ ...form, advance_auto_deduct: e.target.checked ? '1' : '0' })}
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                        Auto-deduct pending advances in payroll
+                      </label>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-3">
+                      <div className="text-[13px] font-semibold text-slate-800">Other Authorized Deduction</div>
+                      <div>
+                        <label className="block text-[12px] text-slate-600 mb-1">Default Deduction Label</label>
+                        <input
+                          type="text"
+                          value={form.other_deduction_default_label ?? 'Other Authorized Deduction'}
+                          onChange={(e) => setForm({ ...form, other_deduction_default_label: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-[13px] bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[12px] text-slate-600 mb-1">Default Monthly Amount ({currency})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.other_deduction_default_amount ?? '0'}
+                          onChange={(e) => setForm({ ...form, other_deduction_default_amount: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-[13px] font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>

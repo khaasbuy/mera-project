@@ -1,21 +1,36 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   CalendarCheck2,
+  Camera,
   Clock,
   Download,
   Edit3,
   Eye,
   FolderPlus,
   History,
+  LayoutGrid,
+  List,
+  Lock,
   Package,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
+  Unlock,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
+import { EmployeeAvatar } from './EmployeeAvatar';
+import { EmployeeProfilePanel } from './EmployeeProfilePanel';
+import {
+  EMPLOYMENT_STATUS_OPTIONS,
+  getEmploymentStatusClasses,
+  prepareProfilePhotoDataUrl,
+} from '../lib/employeeImage';
+import type { EmploymentStatus } from '../types/erp';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Dialog } from './ui/Dialog';
 import { FullPageForm } from './ui/FullPageForm';
@@ -1778,7 +1793,7 @@ export function SuppliersAndPurchasesView({
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
+              <tr className="border-b text-[11.5px] font-semibold">
                 <th className="py-2.5 pl-4 pr-2 w-10">
                   <BulkCheckbox
                     checked={supSelection.pageAllSelected(pageSupplierIds)}
@@ -1787,15 +1802,15 @@ export function SuppliersAndPurchasesView({
                     ariaLabel="Select all suppliers on this page"
                   />
                 </th>
-                <th className="py-2.5 px-3">Code</th>
-                <th className="py-2.5 px-4">Supplier / Company</th>
-                <th className="py-2.5 px-4">Category</th>
-                <th className="py-2.5 px-4">Phone</th>
-                <th className="py-2.5 px-4 text-center">Products</th>
-                <th className="py-2.5 px-4 text-right">Purchased</th>
-                <th className="py-2.5 px-4 text-right">Paid</th>
-                <th className="py-2.5 px-4 text-right">Pending Payable</th>
-                <th className="py-2.5 px-5 text-right">Actions</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Code</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Supplier / Company</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Category</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Phone</th>
+                <th className="py-2.5 px-4 text-center whitespace-nowrap">Products</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Purchased</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Paid</th>
+                <th className="py-2.5 px-4 text-right whitespace-nowrap">Pending Payable</th>
+                <th className="py-2.5 px-5 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -1808,7 +1823,7 @@ export function SuppliersAndPurchasesView({
               ) : suppliersPager.pageItems.map((s) => (
                 <tr
                   key={s.id}
-                  className={`hover:bg-slate-50 ${supSelection.isSelected(s.id) ? 'bg-blue-50/60 dark:bg-blue-500/10' : ''}`}
+                  className={`hover:bg-blue-50/40 dark:hover:bg-[#162440] ${supSelection.isSelected(s.id) ? 'bg-blue-50/70 dark:bg-blue-500/10' : ''}`}
                 >
                   <td className="py-3 pl-4 pr-2 w-10">
                     <BulkCheckbox
@@ -1817,32 +1832,32 @@ export function SuppliersAndPurchasesView({
                       ariaLabel={`Select supplier ${s.company_name || s.name}`}
                     />
                   </td>
-                  <td className="py-3 px-3 font-mono text-[#1D4ED8] whitespace-nowrap">{s.supplier_code}</td>
-                  <td className="py-3 px-4">
-                    <div className="font-medium text-slate-900 flex items-center gap-2">
+                  <td className="py-3 px-3 font-semibold tabular-nums tracking-[-0.01em] text-[#1D4ED8] whitespace-nowrap">{s.supplier_code}</td>
+                  <td className="py-3 px-4 min-w-[190px]">
+                    <div className="font-semibold text-[#172554] dark:text-slate-100 flex items-center gap-2">
                       <span>{s.company_name || s.name}</span>
                       {s.is_active === 0 && (
                         <span className="text-[11px] font-medium text-slate-500">(Inactive)</span>
                       )}
                     </div>
-                    <div className="text-[11.5px] text-slate-500">{s.name}</div>
+                    <div className="text-[11.5px] text-slate-500 mt-0.5">{s.name}</div>
                   </td>
-                  <td className="py-3 px-4 text-slate-600">{s.category}</td>
-                  <td className="py-3 px-4 font-mono text-[12px]">{s.phone}</td>
+                  <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">{s.category}</td>
+                  <td className="py-3 px-4 tabular-nums font-medium text-[12.5px] text-slate-700 dark:text-slate-200 whitespace-nowrap">{s.phone}</td>
                   <td className="py-3 px-4 text-center whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => void openSupplierProducts(s)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-[#1D4ED8] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold tabular-nums text-[#1D4ED8] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer"
                       title="Manage products for this supplier"
                     >
                       <Package className="w-3.5 h-3.5" />
                       <span>{s.assigned_products_count ?? 0}</span>
                     </button>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{formatCurrency(s.total_purchased ?? 0, currency)}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{formatCurrency(s.total_paid ?? 0, currency)}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-amber-700">{formatCurrency(s.pending_payable ?? s.opening_balance, currency)}</td>
+                  <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">{formatCurrency(s.total_purchased ?? 0, currency)}</td>
+                  <td className="py-3 px-4 text-right tabular-nums font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">{formatCurrency(s.total_paid ?? 0, currency)}</td>
+                  <td className="py-3 px-4 text-right tabular-nums font-bold text-amber-700 dark:text-amber-400 whitespace-nowrap">{formatCurrency(s.pending_payable ?? s.opening_balance, currency)}</td>
                   <td className="py-3 px-5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       <button
@@ -2190,9 +2205,9 @@ export function SuppliersAndPurchasesView({
                         <td className="py-2 px-3 font-mono text-[#1D4ED8]">{row.ref_number}</td>
                         <td className="py-2 px-3">{row.entry_type}</td>
                         <td className="py-2 px-3">{row.description}</td>
-                        <td className="py-2 px-3 text-right font-mono">{row.debit > 0 ? formatCurrency(row.debit, currency) : '—'}</td>
-                        <td className="py-2 px-3 text-right font-mono text-emerald-700">{row.credit > 0 ? formatCurrency(row.credit, currency) : '—'}</td>
-                        <td className="py-2 px-3 text-right font-mono font-semibold">{formatCurrency(row.balance, currency)}</td>
+                        <td className="py-2 px-3 text-right font-mono whitespace-nowrap">{row.debit > 0 ? formatCurrency(row.debit, currency) : '—'}</td>
+                        <td className="py-2 px-3 text-right font-mono text-emerald-700 whitespace-nowrap">{row.credit > 0 ? formatCurrency(row.credit, currency) : '—'}</td>
+                        <td className="py-2 px-3 text-right font-mono font-semibold whitespace-nowrap">{formatCurrency(row.balance, currency)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -2700,8 +2715,8 @@ export function SuppliersAndPurchasesView({
                         <td className="py-2.5 px-3 font-medium text-slate-900">{it.item_name}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">{it.quantity}</td>
                         <td className="py-2.5 px-3 text-slate-600">{it.unit}</td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">{formatCurrency(it.unit_cost, currency)}</td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">{formatCurrency(it.line_total, currency)}</td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">{formatCurrency(it.unit_cost, currency)}</td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">{formatCurrency(it.line_total, currency)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -3399,6 +3414,11 @@ export function EmployeesView({
   openAddTrigger = 0,
   canViewSalaries = true,
   canManageAttendance = false,
+  canManageEmployees = true,
+  canManageLeaves = true,
+  canManageOvertime = true,
+  canEditSalaries = true,
+  canApproveSalaries = true,
 }: {
   mode: 'employees' | 'salaries';
   settings: Partial<CompanySettings>;
@@ -3406,6 +3426,11 @@ export function EmployeesView({
   openAddTrigger?: number;
   canViewSalaries?: boolean;
   canManageAttendance?: boolean;
+  canManageEmployees?: boolean;
+  canManageLeaves?: boolean;
+  canManageOvertime?: boolean;
+  canEditSalaries?: boolean;
+  canApproveSalaries?: boolean;
 }) {
   const currency = settings.currency || 'PKR';
   const dateFormat = settings.date_format || 'DD MMM YYYY';
@@ -3414,11 +3439,25 @@ export function EmployeesView({
     [settings]
   );
   const canOpenHistory = canViewSalaries || canManageAttendance;
+  const [profileEmp, setProfileEmp] = useState<Employee | null>(null);
+  const [bulkPayrollOpen, setBulkPayrollOpen] = useState(false);
+  const [bulkPayrollMonth, setBulkPayrollMonth] = useState(toMonthKey());
+  const [bulkPayrollDate, setBulkPayrollDate] = useState(new Date().toISOString().slice(0, 10));
+  const [bulkPayrollMethod, setBulkPayrollMethod] = useState('Bank Transfer');
+  const [bulkPayrollEmpIds, setBulkPayrollEmpIds] = useState<number[]>([]);
+  const [generatingBulkPayroll, setGeneratingBulkPayroll] = useState(false);
+  const [unlockSalTarget, setUnlockSalTarget] = useState<SalaryPayment | null>(null);
+  const [unlockSalReason, setUnlockSalReason] = useState('');
+  const [salDeleteTarget, setSalDeleteTarget] = useState<SalaryPayment | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [salaries, setSalaries] = useState<SalaryPayment[]>([]);
   const salariesPager = usePagination(salaries, 25);
   const [methods, setMethods] = useState<PaymentMethodConfig[]>([]);
   const [search, setSearch] = useState('');
+  const [empDeptFilter, setEmpDeptFilter] = useState('all');
+  const [empStatusFilter, setEmpStatusFilter] = useState('all');
+  const [empSalaryTypeFilter, setEmpSalaryTypeFilter] = useState('all');
+  const [empViewMode, setEmpViewMode] = useState<'table' | 'cards'>('table');
   const [salSearch, setSalSearch] = useState('');
   const [salPayStatus, setSalPayStatus] = useState('all');
   const [salFromDate, setSalFromDate] = useState('');
@@ -3426,10 +3465,27 @@ export function EmployeesView({
 
   const [empOpen, setEmpOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
+  const empPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [empPhotoPreview, setEmpPhotoPreview] = useState('');
+  const [empPhotoAction, setEmpPhotoAction] = useState<'none' | 'upload' | 'remove'>('none');
   const [form, setForm] = useState({
-    full_name: '', designation: '', department: 'Production', phone: '', address: '',
-    monthly_salary: '50000', salary_type: 'Monthly' as 'Monthly' | 'Daily' | 'Contract',
-    emergency_contact: '', notes: '', joining_date: new Date().toISOString().slice(0, 10), is_active: 1,
+    employee_code: '',
+    full_name: '',
+    father_name: '',
+    designation: '',
+    department: 'Production',
+    phone: '',
+    email: '',
+    cnic: '',
+    date_of_birth: '',
+    address: '',
+    monthly_salary: '50000',
+    salary_type: 'Monthly' as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+    emergency_contact: '',
+    notes: '',
+    joining_date: new Date().toISOString().slice(0, 10),
+    is_active: 1,
+    employment_status: 'Active' as EmploymentStatus,
     custom_schedule_enabled: false,
     shift_start_time: defaultSchedule.officeStart,
     shift_end_time: defaultSchedule.officeEnd,
@@ -3457,6 +3513,9 @@ export function EmployeesView({
   const [salPreview, setSalPreview] = useState<AttendanceSalaryPreview | null>(null);
   const [loadingSalPreview, setLoadingSalPreview] = useState(false);
   const [salAutoSyncKey, setSalAutoSyncKey] = useState('');
+  const [salPaidLinked, setSalPaidLinked] = useState(true);
+  const [salEditRows, setSalEditRows] = useState<Record<string, boolean>>({});
+  const [salShowAllEdit, setSalShowAllEdit] = useState(false);
   const [savingSal, setSavingSal] = useState(false);
   const [salDetailsOpen, setSalDetailsOpen] = useState(false);
   const [salDetailsLoading, setSalDetailsLoading] = useState(false);
@@ -3469,8 +3528,8 @@ export function EmployeesView({
     employee_id: '',
     month_key: currentMonthKey,
     month_label: currentMonthLabel,
-    salary_type: 'Monthly' as 'Monthly' | 'Daily' | 'Contract',
-    working_days: '30',
+    salary_type: 'Monthly' as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+    working_days: '26',
     base_salary: '50000',
     present_days: '0',
     absent_days: '0',
@@ -3479,6 +3538,8 @@ export function EmployeesView({
     unpaid_leave_days: '0',
     holiday_days: '0',
     late_minutes: '0',
+    late_days: '0',
+    late_deduction_mode: 'per_minute',
     late_deduction_rate: '',
     late_deduction: '0',
     late_deduction_manual: false,
@@ -3486,6 +3547,12 @@ export function EmployeesView({
     ot_rate: '',
     ot_amount: '0',
     ot_manual: false,
+    normal_ot_hours: '0',
+    normal_ot_rate: '0',
+    normal_ot_amount: '0',
+    holiday_ot_hours: '0',
+    holiday_ot_rate: '0',
+    holiday_ot_amount: '0',
     leave_deduction: '0',
     leave_deduction_manual: false,
     other_allowances: '0',
@@ -3501,42 +3568,64 @@ export function EmployeesView({
     notes: '',
   });
 
-  function applyPreviewToSalForm(res: AttendanceSalaryPreview, keepManualOverrides = false) {
+  function applyPreviewToSalForm(res: AttendanceSalaryPreview, keepManualOverrides = false, syncPaidAmount = true) {
     const d = res.defaults;
-    setSalForm((prev) => ({
-      ...prev,
-      present_days: String(res.summary.presentDays ?? 0),
-      absent_days: String(res.summary.absentDays ?? 0),
-      half_days: String(res.summary.halfDays ?? 0),
-      paid_leave_days: String(res.summary.paidLeaveDays ?? 0),
-      unpaid_leave_days: String(res.summary.unpaidLeaveDays ?? 0),
-      holiday_days: String(res.summary.holidayDays ?? 0),
-      late_minutes: String(d?.lateMinutes ?? res.summary.totalLateMinutes ?? 0),
-      late_deduction_rate:
-        keepManualOverrides && prev.late_deduction_manual
-          ? prev.late_deduction_rate
-          : String(d?.lateRatePerMinute ?? res.calculation.lateRatePerMinute ?? 0),
-      late_deduction:
-        keepManualOverrides && prev.late_deduction_manual
-          ? prev.late_deduction
-          : String(d?.lateDeduction ?? res.calculation.lateDeduction ?? 0),
-      late_deduction_manual: keepManualOverrides ? prev.late_deduction_manual : false,
-      ot_hours: String(d?.otHours ?? Math.round(((res.summary.totalOvertimeMinutes || 0) / 60) * 100) / 100),
-      ot_rate:
-        keepManualOverrides && prev.ot_manual
-          ? prev.ot_rate
-          : String(d?.otRate ?? res.calculation.otRate ?? res.calculation.hourlyRate ?? 0),
-      ot_amount:
-        keepManualOverrides && prev.ot_manual
-          ? prev.ot_amount
-          : String(d?.otAmount ?? res.calculation.otAmount ?? 0),
-      ot_manual: keepManualOverrides ? prev.ot_manual : false,
-      leave_deduction:
-        keepManualOverrides && prev.leave_deduction_manual
-          ? prev.leave_deduction
-          : String(d?.leaveDeduction ?? res.calculation.leaveDeduction ?? 0),
-      leave_deduction_manual: keepManualOverrides ? prev.leave_deduction_manual : false,
-    }));
+    const policyWd = Number((res.resolved_policy as { workingDays?: number } | undefined)?.workingDays || res.working_days || 26);
+    setSalForm((prev) => {
+      const nextLateManual = keepManualOverrides ? prev.late_deduction_manual : false;
+      const nextOtManual = keepManualOverrides ? prev.ot_manual : false;
+      const nextLeaveManual = keepManualOverrides ? prev.leave_deduction_manual : false;
+      const nextNet = Number(d?.netSalary ?? res.calculation.netPayable ?? prev.base_salary);
+      return {
+        ...prev,
+        salary_type: (res.salary_type || prev.salary_type) as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+        working_days: String(policyWd),
+        present_days: String(res.summary.presentDays ?? 0),
+        absent_days: String(res.summary.absentDays ?? 0),
+        half_days: String(res.summary.halfDays ?? 0),
+        paid_leave_days: String(res.summary.paidLeaveDays ?? 0),
+        unpaid_leave_days: String(res.summary.unpaidLeaveDays ?? 0),
+        holiday_days: String(res.summary.holidayDays ?? 0),
+        late_minutes: String(d?.lateMinutes ?? res.summary.totalLateMinutes ?? 0),
+        late_days: String(d?.lateDays ?? res.summary.lateDays ?? 0),
+        late_deduction_mode: String(d?.lateDeductionMode || 'per_minute'),
+        late_deduction_rate:
+          keepManualOverrides && prev.late_deduction_manual
+            ? prev.late_deduction_rate
+            : String(d?.lateRatePerMinute ?? res.calculation.lateRatePerMinute ?? 0),
+        late_deduction:
+          keepManualOverrides && prev.late_deduction_manual
+            ? prev.late_deduction
+            : String(d?.lateDeduction ?? res.calculation.lateDeduction ?? 0),
+        late_deduction_manual: nextLateManual,
+        ot_hours: String(d?.otHours ?? Math.round(((res.summary.totalOvertimeMinutes || 0) / 60) * 100) / 100),
+        ot_rate:
+          keepManualOverrides && prev.ot_manual
+            ? prev.ot_rate
+            : String(d?.otRate ?? res.calculation.otRate ?? res.calculation.hourlyRate ?? 0),
+        ot_amount:
+          keepManualOverrides && prev.ot_manual
+            ? prev.ot_amount
+            : String(d?.otAmount ?? res.calculation.otAmount ?? 0),
+        ot_manual: nextOtManual,
+        normal_ot_hours: String(d?.normalOtHours ?? d?.otHours ?? 0),
+        normal_ot_rate: String(d?.normalOtRate ?? d?.otRate ?? 0),
+        normal_ot_amount: String(d?.normalOtAmount ?? d?.otAmount ?? 0),
+        holiday_ot_hours: String(d?.holidayOtHours ?? 0),
+        holiday_ot_rate: String(d?.holidayOtRate ?? 0),
+        holiday_ot_amount: String(d?.holidayOtAmount ?? 0),
+        leave_deduction:
+          keepManualOverrides && prev.leave_deduction_manual
+            ? prev.leave_deduction
+            : String(d?.leaveDeduction ?? res.calculation.leaveDeduction ?? 0),
+        leave_deduction_manual: nextLeaveManual,
+        bonus: keepManualOverrides ? prev.bonus : String(d?.bonus ?? 0),
+        advance_amount: keepManualOverrides ? prev.advance_amount : String(d?.advanceAmount ?? 0),
+        other_deductions: keepManualOverrides ? prev.other_deductions : String(d?.otherDeductions ?? 0),
+        amount: syncPaidAmount ? String(nextNet) : prev.amount,
+      };
+    });
+    if (syncPaidAmount) setSalPaidLinked(true);
   }
 
   async function loadSalaries() {
@@ -3562,7 +3651,7 @@ export function EmployeesView({
       setSalForm((p) => ({
         ...p,
         employee_id: String(first.id),
-        salary_type: (first.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Contract',
+        salary_type: (first.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
         base_salary: String(first.monthly_salary),
         amount: String(first.monthly_salary),
       }));
@@ -3579,27 +3668,31 @@ export function EmployeesView({
   }, [salSearch, salPayStatus, salFromDate, salToDate]);
   useEffect(() => { if (openAddTrigger > 0 && mode === 'employees') openAddEmp(); }, [openAddTrigger, mode]);
 
-  // Fetch live attendance-based payroll preview whenever salary form inputs change
+  // Automatically pull saved Settings + Attendance + Approved Leaves/OT/Advances whenever Employee or Month changes
   useEffect(() => {
     if (!salOpen || !canViewSalaries || !salForm.employee_id || !salForm.month_key) {
       return;
     }
     let cancelled = false;
-    const wd = Math.max(1, Math.min(31, Math.floor(Number(salForm.working_days) || 30)));
     const baseNum = Math.max(0, Number(salForm.base_salary) || 0);
-    const syncKey = `${salForm.employee_id}:${salForm.month_key}:${wd}`;
+    const syncKey = `${salForm.employee_id}:${salForm.month_key}`;
     setLoadingSalPreview(true);
     const t = setTimeout(() => {
-      apiFetch<AttendanceSalaryPreview>(
-        `/api/attendance/salary-preview?employee_id=${encodeURIComponent(salForm.employee_id)}&month=${encodeURIComponent(salForm.month_key)}&working_days=${wd}&base_salary=${encodeURIComponent(String(baseNum))}`
-      )
+      const params = new URLSearchParams({
+        employee_id: salForm.employee_id,
+        month: salForm.month_key,
+        base_salary: String(baseNum),
+      });
+      if (salAutoSyncKey === syncKey && Number(salForm.working_days) >= 1) {
+        params.set('working_days', String(Math.min(31, Math.floor(Number(salForm.working_days)))));
+      }
+      apiFetch<AttendanceSalaryPreview>(`/api/payroll/preview-employee?${params.toString()}`)
         .then((res) => {
           if (cancelled) return;
           setSalPreview(res);
-          // Only auto-populate attendance/late/OT/leave fields on Create mode when employee/month/working_days changes
           if (!editingSal && salAutoSyncKey !== syncKey) {
             setSalAutoSyncKey(syncKey);
-            applyPreviewToSalForm(res, false);
+            applyPreviewToSalForm(res, false, true);
           }
         })
         .catch(() => {
@@ -3608,28 +3701,45 @@ export function EmployeesView({
         .finally(() => {
           if (!cancelled) setLoadingSalPreview(false);
         });
-    }, 150);
+    }, 120);
     return () => {
       cancelled = true;
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [salOpen, canViewSalaries, salForm.employee_id, salForm.month_key, salForm.working_days, editingSal, salAutoSyncKey]);
+  }, [salOpen, canViewSalaries, salForm.employee_id, salForm.month_key, editingSal, salAutoSyncKey]);
+
+  const empDepartments = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of employees) {
+      if (e.department?.trim()) set.add(e.department.trim());
+    }
+    return Array.from(set).sort();
+  }, [employees]);
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return employees;
-    return employees.filter(
-      (e) =>
+    return employees.filter((e) => {
+      const empStatus = e.employment_status || (e.is_active === 1 ? 'Active' : 'Inactive');
+      if (empDeptFilter !== 'all' && (e.department || '').trim() !== empDeptFilter) return false;
+      if (empStatusFilter !== 'all' && empStatus !== empStatusFilter) return false;
+      if (empSalaryTypeFilter !== 'all' && (e.salary_type || 'Monthly') !== empSalaryTypeFilter) return false;
+      if (!q) return true;
+      return (
         e.full_name.toLowerCase().includes(q) ||
         e.employee_code.toLowerCase().includes(q) ||
         e.designation.toLowerCase().includes(q) ||
         e.department.toLowerCase().includes(q) ||
-        (e.phone || '').toLowerCase().includes(q)
-    );
-  }, [employees, search]);
+        (e.phone || '').toLowerCase().includes(q) ||
+        (e.email || '').toLowerCase().includes(q) ||
+        (e.cnic || '').toLowerCase().includes(q)
+      );
+    });
+  }, [employees, search, empDeptFilter, empStatusFilter, empSalaryTypeFilter]);
 
+  const employeesPager = usePagination(filteredEmployees, 12);
   const allEmployeeIds = useMemo(() => filteredEmployees.map((e) => e.id), [filteredEmployees]);
+  const pageEmployeeIds = useMemo(() => employeesPager.pageItems.map((e) => e.id), [employeesPager.pageItems]);
   const empSelection = useBulkSelection(allEmployeeIds);
   const [bulkEmpEditOpen, setBulkEmpEditOpen] = useState(false);
   const [bulkEmpDeleteOpen, setBulkEmpDeleteOpen] = useState(false);
@@ -3822,10 +3932,26 @@ export function EmployeesView({
 
   function openAddEmp() {
     setEditingEmp(null);
+    setEmpPhotoPreview('');
+    setEmpPhotoAction('none');
     setForm({
-      full_name: '', designation: '', department: 'Production', phone: '', address: '',
-      monthly_salary: '50000', salary_type: 'Monthly', emergency_contact: '', notes: '',
-      joining_date: new Date().toISOString().slice(0, 10), is_active: 1,
+      employee_code: '',
+      full_name: '',
+      father_name: '',
+      designation: '',
+      department: 'Production',
+      phone: '',
+      email: '',
+      cnic: '',
+      date_of_birth: '',
+      address: '',
+      monthly_salary: '50000',
+      salary_type: 'Monthly',
+      emergency_contact: '',
+      notes: '',
+      joining_date: new Date().toISOString().slice(0, 10),
+      is_active: 1,
+      employment_status: 'Active',
       custom_schedule_enabled: false,
       shift_start_time: defaultSchedule.officeStart,
       shift_end_time: defaultSchedule.officeEnd,
@@ -3838,12 +3964,20 @@ export function EmployeesView({
 
   function openEditEmp(emp: Employee) {
     setEditingEmp(emp);
+    setEmpPhotoPreview(emp.photo_data_url || '');
+    setEmpPhotoAction('none');
     const resolved = resolveEmployeeDutySchedule(emp, defaultSchedule);
+    const empStatus = (emp.employment_status || (emp.is_active === 1 ? 'Active' : 'Inactive')) as EmploymentStatus;
     setForm({
+      employee_code: emp.employee_code || '',
       full_name: emp.full_name,
+      father_name: emp.father_name || '',
       designation: emp.designation,
       department: emp.department,
       phone: emp.phone || '',
+      email: emp.email || '',
+      cnic: emp.cnic || '',
+      date_of_birth: emp.date_of_birth || '',
       address: emp.address || '',
       monthly_salary: String(emp.monthly_salary),
       salary_type: emp.salary_type || 'Monthly',
@@ -3851,6 +3985,7 @@ export function EmployeesView({
       notes: emp.notes || '',
       joining_date: emp.joining_date,
       is_active: emp.is_active,
+      employment_status: empStatus,
       custom_schedule_enabled: resolved.isCustom,
       shift_start_time: resolved.officeStart,
       shift_end_time: resolved.officeEnd,
@@ -3861,11 +3996,28 @@ export function EmployeesView({
     setEmpOpen(true);
   }
 
+  async function handleEmpPhotoSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await prepareProfilePhotoDataUrl(file);
+      setEmpPhotoPreview(dataUrl);
+      setEmpPhotoAction('upload');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Invalid profile image', 'error');
+    }
+  }
+
   async function handleSaveEmp(e: FormEvent) {
     e.preventDefault();
     try {
-      const payload = {
+      const syncedActive = form.employment_status === 'Active' || form.employment_status === 'On Leave' ? 1 : 0;
+      const payload: Record<string, unknown> = {
         ...form,
+        employee_code: form.employee_code.trim() || undefined,
+        is_active: syncedActive,
+        employment_status: form.employment_status,
         monthly_salary: Number(form.monthly_salary),
         custom_schedule_enabled: form.custom_schedule_enabled,
         shift_start_time: form.custom_schedule_enabled ? form.shift_start_time : '',
@@ -3874,13 +4026,32 @@ export function EmployeesView({
         grace_period_minutes: form.custom_schedule_enabled ? Math.max(0, Number(form.grace_period_minutes) || 0) : null,
         standard_working_hours: form.custom_schedule_enabled ? Math.max(1, Number(form.standard_working_hours) || 8) : null,
       };
+      let savedId = editingEmp?.id || 0;
       if (editingEmp) {
-        await apiFetch(`/api/employees/${editingEmp.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        const res = await apiFetch<{ employee: Employee }>(`/api/employees/${editingEmp.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        savedId = res.employee.id;
         onToast('Employee updated.', 'success');
       } else {
-        await apiFetch('/api/employees', { method: 'POST', body: JSON.stringify(payload) });
+        const res = await apiFetch<{ employee: Employee }>('/api/employees', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        savedId = res.employee.id;
         onToast('Employee added.', 'success');
       }
+
+      if (savedId && empPhotoAction === 'upload' && empPhotoPreview) {
+        await apiFetch(`/api/employees/${savedId}/photo`, {
+          method: 'POST',
+          body: JSON.stringify({ data_url: empPhotoPreview, reason: editingEmp ? 'Photo updated' : 'Initial photo upload' }),
+        });
+      } else if (savedId && empPhotoAction === 'remove' && editingEmp?.has_photo) {
+        await apiFetch(`/api/employees/${savedId}/photo`, { method: 'DELETE' });
+      }
+
       setEmpOpen(false);
       await load();
     } catch (err) {
@@ -3948,18 +4119,22 @@ export function EmployeesView({
 
   async function handleSyncFromAttendance() {
     if (!salForm.employee_id || !salForm.month_key) return;
-    const wd = Math.max(1, Math.min(31, Math.floor(Number(salForm.working_days) || 30)));
     const baseNum = Math.max(0, Number(salForm.base_salary) || 0);
     setLoadingSalPreview(true);
     try {
-      const res = await apiFetch<AttendanceSalaryPreview>(
-        `/api/attendance/salary-preview?employee_id=${encodeURIComponent(salForm.employee_id)}&month=${encodeURIComponent(salForm.month_key)}&working_days=${wd}&base_salary=${encodeURIComponent(String(baseNum))}`
-      );
+      const params = new URLSearchParams({
+        employee_id: salForm.employee_id,
+        month: salForm.month_key,
+        base_salary: String(baseNum),
+      });
+      const res = await apiFetch<AttendanceSalaryPreview>(`/api/payroll/preview-employee?${params.toString()}`);
       setSalPreview(res);
-      applyPreviewToSalForm(res, false);
-      onToast('Synced late minutes, OT hours, and leave days from attendance.', 'success');
+      applyPreviewToSalForm(res, false, true);
+      setSalEditRows({});
+      setSalAutoSyncKey(`${salForm.employee_id}:${salForm.month_key}`);
+      onToast('Auto-calculated from saved Settings & Attendance.', 'success');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to sync attendance', 'error');
+      onToast(err instanceof Error ? err.message : 'Unable to sync from settings and attendance', 'error');
     } finally {
       setLoadingSalPreview(false);
     }
@@ -3967,15 +4142,18 @@ export function EmployeesView({
 
   function openNewSalary() {
     setEditingSal(null);
-    const emp = employees[0];
+    const emp = employees.find((e) => e.is_active !== 0) || employees[0];
     setSalPreview(null);
     setSalAutoSyncKey('');
+    setSalPaidLinked(true);
+    setSalEditRows({});
+    setSalShowAllEdit(false);
     setSalForm({
       employee_id: emp ? String(emp.id) : '',
       month_key: currentMonthKey,
       month_label: currentMonthLabel,
-      salary_type: (emp?.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Contract',
-      working_days: '30',
+      salary_type: (emp?.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+      working_days: '26',
       base_salary: String(emp?.monthly_salary || 0),
       present_days: '0',
       absent_days: '0',
@@ -3984,6 +4162,8 @@ export function EmployeesView({
       unpaid_leave_days: '0',
       holiday_days: '0',
       late_minutes: '0',
+      late_days: '0',
+      late_deduction_mode: 'per_minute',
       late_deduction_rate: '',
       late_deduction: '0',
       late_deduction_manual: false,
@@ -3991,6 +4171,12 @@ export function EmployeesView({
       ot_rate: '',
       ot_amount: '0',
       ot_manual: false,
+      normal_ot_hours: '0',
+      normal_ot_rate: '0',
+      normal_ot_amount: '0',
+      holiday_ot_hours: '0',
+      holiday_ot_rate: '0',
+      holiday_ot_amount: '0',
       leave_deduction: '0',
       leave_deduction_manual: false,
       other_allowances: '0',
@@ -4012,13 +4198,16 @@ export function EmployeesView({
     setEditingSal(s);
     const mk = s.month_key || monthLabelToKey(s.month_label) || currentMonthKey;
     setSalPreview(null);
-    setSalAutoSyncKey(`${s.employee_id}:${mk}:${s.working_days || 30}`);
+    setSalAutoSyncKey(`${s.employee_id}:${mk}`);
+    setSalPaidLinked(false);
+    setSalEditRows({});
+    setSalShowAllEdit(true);
     setSalForm({
       employee_id: String(s.employee_id),
       month_key: mk,
       month_label: s.month_label || monthKeyToLabel(mk),
-      salary_type: (s.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Contract',
-      working_days: String(s.working_days || 30),
+      salary_type: (s.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+      working_days: String(s.working_days || 26),
       base_salary: String(s.base_salary || s.amount || 0),
       present_days: String(s.present_days || 0),
       absent_days: String(s.absent_days || 0),
@@ -4027,6 +4216,8 @@ export function EmployeesView({
       unpaid_leave_days: String(s.unpaid_leave_days || 0),
       holiday_days: String(s.holiday_days || 0),
       late_minutes: String(s.late_minutes || 0),
+      late_days: String(s.late_days || 0),
+      late_deduction_mode: String(s.late_deduction_mode || 'per_minute'),
       late_deduction_rate: s.late_deduction_rate !== undefined && s.late_deduction_rate > 0 ? String(s.late_deduction_rate) : '',
       late_deduction: String(s.late_deduction || 0),
       late_deduction_manual: Number(s.late_deduction_manual || 0) === 1,
@@ -4034,6 +4225,12 @@ export function EmployeesView({
       ot_rate: s.ot_rate !== undefined && s.ot_rate > 0 ? String(s.ot_rate) : '',
       ot_amount: String(s.ot_amount || 0),
       ot_manual: Number(s.ot_manual || 0) === 1,
+      normal_ot_hours: String(s.normal_ot_hours || s.ot_hours || 0),
+      normal_ot_rate: String(s.normal_ot_rate || s.ot_rate || 0),
+      normal_ot_amount: String(s.normal_ot_amount || s.ot_amount || 0),
+      holiday_ot_hours: String(s.holiday_ot_hours || 0),
+      holiday_ot_rate: String(s.holiday_ot_rate || 0),
+      holiday_ot_amount: String(s.holiday_ot_amount || 0),
       leave_deduction: String(s.leave_deduction || 0),
       leave_deduction_manual: Number(s.leave_deduction_manual || 0) === 1,
       other_allowances: String(s.other_allowances || 0),
@@ -4060,10 +4257,20 @@ export function EmployeesView({
       const n = Number(trimmed);
       return Number.isFinite(n) && n >= 0 ? n : undefined;
     };
+    // Preserve exact saved-policy late & OT values unless user switches back to manual override
+    const hasPolicyLate =
+      !salForm.late_deduction_manual &&
+      Boolean(salPreview?.defaults) &&
+      salForm.late_deduction_mode !== 'per_minute';
+    const hasPolicyOt =
+      !salForm.ot_manual &&
+      Boolean(salPreview?.defaults) &&
+      Number(salForm.holiday_ot_amount || 0) > 0;
+
     return calculateAdvancedSalary({
       salaryType: salForm.salary_type,
       baseSalary: Number(salForm.base_salary) || 0,
-      workingDays: Number(salForm.working_days) || 30,
+      workingDays: Number(salForm.working_days) || 26,
       standardHours: salPreview?.standard_hours || empSchedule.standardHours,
       presentDays: Number(salForm.present_days) || 0,
       absentDays: Number(salForm.absent_days) || 0,
@@ -4074,11 +4281,11 @@ export function EmployeesView({
       lateMinutes: Number(salForm.late_minutes) || 0,
       lateDeductionRate: parseOptNum(salForm.late_deduction_rate),
       lateDeduction: Number(salForm.late_deduction) || 0,
-      lateDeductionManual: salForm.late_deduction_manual,
+      lateDeductionManual: salForm.late_deduction_manual || hasPolicyLate,
       otHours: Number(salForm.ot_hours) || 0,
       otRate: parseOptNum(salForm.ot_rate),
       otAmount: Number(salForm.ot_amount) || 0,
-      otManual: salForm.ot_manual,
+      otManual: salForm.ot_manual || hasPolicyOt,
       leaveDeduction: Number(salForm.leave_deduction) || 0,
       leaveDeductionManual: salForm.leave_deduction_manual,
       otherAllowances: Number(salForm.other_allowances) || 0,
@@ -4087,20 +4294,34 @@ export function EmployeesView({
       advanceAmount: Number(salForm.advance_amount) || 0,
       deductions: Number(salForm.deductions) || 0,
       manualAdjustment: Number(salForm.manual_adjustment) || 0,
-      paidAmount: Number(salForm.amount) || 0,
+      paidAmount: salPaidLinked ? 0 : Number(salForm.amount) || 0,
     });
-  }, [salForm, salPreview, employees, defaultSchedule]);
+  }, [salForm, salPreview, employees, defaultSchedule, salPaidLinked]);
+
+  // Keep Paid Amount synced with Net Payable while linked (default on new salary)
+  const effectivePaidAmount = salPaidLinked ? salaryCalc.netSalary : Number(salForm.amount) || 0;
+  const effectiveRemaining = Math.max(0, Math.round((salaryCalc.netSalary - effectivePaidAmount) * 100) / 100);
+  const effectiveSalStatus =
+    salaryCalc.netSalary <= 0 || effectivePaidAmount >= salaryCalc.netSalary
+      ? 'Paid'
+      : effectivePaidAmount > 0
+      ? 'Partially Paid'
+      : 'Pending';
 
   async function handleSaveSalary(e: FormEvent) {
     e.preventDefault();
     setSavingSal(true);
     try {
+      const policyLateOverride =
+        !salForm.late_deduction_manual && salForm.late_deduction_mode !== 'per_minute';
+      const policyOtOverride =
+        !salForm.ot_manual && Number(salForm.holiday_ot_amount || 0) > 0;
       const payload = {
         employee_id: Number(salForm.employee_id),
         month_key: salForm.month_key,
         month_label: salForm.month_label.trim() || monthKeyToLabel(salForm.month_key),
         salary_type: salForm.salary_type,
-        working_days: Math.max(1, Math.min(31, Math.floor(Number(salForm.working_days) || 30))),
+        working_days: Math.max(1, Math.min(31, Math.floor(Number(salForm.working_days) || 26))),
         base_salary: Number(salForm.base_salary) || 0,
         present_days: Number(salForm.present_days) || 0,
         absent_days: Number(salForm.absent_days) || 0,
@@ -4109,13 +4330,21 @@ export function EmployeesView({
         unpaid_leave_days: Number(salForm.unpaid_leave_days) || 0,
         holiday_days: Number(salForm.holiday_days) || 0,
         late_minutes: Math.max(0, Math.round(Number(salForm.late_minutes) || 0)),
+        late_days: Math.max(0, Math.round(Number(salForm.late_days) || 0)),
+        late_deduction_mode: salForm.late_deduction_mode || 'per_minute',
         late_deduction_rate: salForm.late_deduction_rate.trim() !== '' ? Number(salForm.late_deduction_rate) : salaryCalc.lateDeductionRate,
-        late_deduction: salForm.late_deduction_manual ? Number(salForm.late_deduction) || 0 : salaryCalc.autoLateDeduction,
-        late_deduction_manual: salForm.late_deduction_manual,
+        late_deduction: salForm.late_deduction_manual || policyLateOverride ? Number(salForm.late_deduction) || 0 : salaryCalc.autoLateDeduction,
+        late_deduction_manual: salForm.late_deduction_manual || policyLateOverride,
         ot_hours: Math.max(0, Number(salForm.ot_hours) || 0),
         ot_rate: salForm.ot_rate.trim() !== '' ? Number(salForm.ot_rate) : salaryCalc.otRate,
-        ot_amount: salForm.ot_manual ? Number(salForm.ot_amount) || 0 : salaryCalc.autoOtAmount,
-        ot_manual: salForm.ot_manual,
+        ot_amount: salForm.ot_manual || policyOtOverride ? Number(salForm.ot_amount) || 0 : salaryCalc.autoOtAmount,
+        ot_manual: salForm.ot_manual || policyOtOverride,
+        normal_ot_hours: Number(salForm.normal_ot_hours) || Number(salForm.ot_hours) || 0,
+        normal_ot_rate: Number(salForm.normal_ot_rate) || salaryCalc.otRate,
+        normal_ot_amount: Number(salForm.normal_ot_amount) || salaryCalc.otAmount,
+        holiday_ot_hours: Number(salForm.holiday_ot_hours) || 0,
+        holiday_ot_rate: Number(salForm.holiday_ot_rate) || 0,
+        holiday_ot_amount: Number(salForm.holiday_ot_amount) || 0,
         leave_deduction: salForm.leave_deduction_manual ? Number(salForm.leave_deduction) || 0 : salaryCalc.autoLeaveDeduction,
         leave_deduction_manual: salForm.leave_deduction_manual,
         other_allowances: Number(salForm.other_allowances) || 0,
@@ -4127,7 +4356,7 @@ export function EmployeesView({
         adjustment_reason: salForm.adjustment_reason.trim(),
         recalculate_from_attendance: false,
         use_advanced_formula: true,
-        amount: Number(salForm.amount) || 0,
+        amount: effectivePaidAmount,
         payment_date: salForm.payment_date,
         payment_method: salForm.payment_method,
         notes: salForm.notes.trim(),
@@ -4268,6 +4497,95 @@ export function EmployeesView({
     </Dialog>
   );
 
+  async function handleGenerateBulkPayroll(e: FormEvent) {
+    e.preventDefault();
+    setGeneratingBulkPayroll(true);
+    try {
+      const res = await apiFetch<{ created: number; skipped: number }>('/api/payroll/generate-bulk', {
+        method: 'POST',
+        body: JSON.stringify({
+          month_key: bulkPayrollMonth,
+          employee_ids: bulkPayrollEmpIds.length > 0 ? bulkPayrollEmpIds : undefined,
+          payment_date: bulkPayrollDate,
+          payment_method: bulkPayrollMethod,
+          auto_mark_unpaid: true,
+        }),
+      });
+      onToast(`Generated ${res.created} draft salary record(s) (${res.skipped} skipped).`, 'success');
+      setBulkPayrollOpen(false);
+      await loadSalaries();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to generate monthly payroll', 'error');
+    } finally {
+      setGeneratingBulkPayroll(false);
+    }
+  }
+
+  async function handleSalaryWorkflow(id: number, action: 'approve' | 'finalize' | 'lock') {
+    try {
+      await apiFetch(`/api/salaries/${id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
+      onToast(action === 'finalize' ? 'Salary finalized & locked.' : `Salary ${action}d.`, 'success');
+      await loadSalaries();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : `Failed to ${action} salary`, 'error');
+    }
+  }
+
+  async function handleUnlockSalaryRecord(e: FormEvent) {
+    e.preventDefault();
+    if (!unlockSalTarget) return;
+    try {
+      await apiFetch(`/api/salaries/${unlockSalTarget.id}/unlock`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: unlockSalReason }),
+      });
+      onToast('Salary unlocked.', 'success');
+      setUnlockSalTarget(null);
+      setUnlockSalReason('');
+      await loadSalaries();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to unlock salary', 'error');
+    }
+  }
+
+  async function handleDeleteSalaryRecord() {
+    if (!salDeleteTarget) return;
+    try {
+      await apiFetch(`/api/salaries/${salDeleteTarget.id}`, { method: 'DELETE' });
+      onToast('Salary record deleted.', 'success');
+      setSalDeleteTarget(null);
+      await loadSalaries();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to delete salary', 'error');
+    }
+  }
+
+  if (mode === 'employees' && profileEmp) {
+    return (
+      <EmployeeProfilePanel
+        employee={profileEmp}
+        settings={settings as CompanySettings}
+        canManageEmployees={canManageEmployees}
+        canManageAttendance={canManageAttendance}
+        canManageLeaves={canManageLeaves}
+        canManageOvertime={canManageOvertime}
+        canViewSalaries={canViewSalaries}
+        canEditSalaries={canEditSalaries}
+        canApproveSalaries={canApproveSalaries}
+        onBack={() => {
+          setProfileEmp(null);
+          void load();
+        }}
+        onEmployeeUpdated={(updated) => {
+          setProfileEmp(updated);
+          setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+        }}
+        onPrintSalarySlip={(sal) => printDocument({ kind: 'salary-slip', salary: sal, settings })}
+        onToast={onToast}
+      />
+    );
+  }
+
   if (mode === 'salaries') {
     if (!canViewSalaries) {
       return (
@@ -4332,9 +4650,23 @@ export function EmployeesView({
             >
               <Download className="w-4 h-4" /> PDF Report
             </button>
-            <button type="button" onClick={openNewSalary} className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold rounded-lg cursor-pointer w-fit">
-              <Plus className="w-4 h-4" /> Generate Salary
-            </button>
+            {canEditSalaries && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkPayrollEmpIds(employees.filter((e) => e.is_active !== 0).map((e) => e.id));
+                  setBulkPayrollOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[13px] font-semibold rounded-lg cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" /> Monthly Payroll
+              </button>
+            )}
+            {canEditSalaries && (
+              <button type="button" onClick={openNewSalary} className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold rounded-lg cursor-pointer w-fit">
+                <Plus className="w-4 h-4" /> Generate Salary
+              </button>
+            )}
           </div>
         </div>
 
@@ -4444,8 +4776,13 @@ export function EmployeesView({
                     />
                   </td>
                   <td className="py-3 px-3">
-                    <div className="font-medium text-slate-900">{s.employee_name}</div>
-                    <div className="text-[11px] text-slate-500">{s.designation}</div>
+                    <div className="flex items-center gap-2">
+                      <EmployeeAvatar name={s.employee_name} photoDataUrl={s.employee_photo_data_url} size="xs" />
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900 truncate">{s.employee_name}</div>
+                        <div className="text-[11px] text-slate-500 truncate">{s.designation}</div>
+                      </div>
+                    </div>
                   </td>
                   <td className="py-3 px-3 whitespace-nowrap">
                     <div className="font-medium text-slate-800">{s.month_label}</div>
@@ -4500,7 +4837,21 @@ export function EmployeesView({
                     <div className="text-emerald-700 font-semibold">{formatCurrency(s.amount, currency)}</div>
                     <div className="text-amber-700">Bal: {formatCurrency(s.remaining_salary || 0, currency)}</div>
                   </td>
-                  <td className="py-3 px-3"><StatusText status={s.status} /></td>
+                  <td className="py-3 px-3">
+                    <div className="space-y-1">
+                      <StatusText status={s.status} />
+                      <div className={`inline-flex items-center gap-1 text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
+                        Number(s.is_locked || 0) === 1
+                          ? 'bg-slate-800 text-white'
+                          : s.approval_status === 'Approved'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-amber-50 text-amber-700'
+                      }`}>
+                        {Number(s.is_locked || 0) === 1 && <Lock className="w-2.5 h-2.5" />}
+                        {s.approval_status || 'Draft'}{Number(s.is_locked || 0) === 1 ? ' · Locked' : ''}
+                      </div>
+                    </div>
+                  </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       <button
@@ -4512,15 +4863,47 @@ export function EmployeesView({
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditSalary(s)}
-                        title="Edit Salary & Manual Override"
-                        aria-label={`Edit salary for ${s.employee_name}`}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
+                      {canEditSalaries && Number(s.is_locked || 0) !== 1 && (
+                        <button
+                          type="button"
+                          onClick={() => openEditSalary(s)}
+                          title="Edit Salary & Manual Override"
+                          aria-label={`Edit salary for ${s.employee_name}`}
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canApproveSalaries && Number(s.is_locked || 0) !== 1 && s.approval_status !== 'Approved' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSalaryWorkflow(s.id, 'approve')}
+                          title="Approve Salary"
+                          className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canApproveSalaries && Number(s.is_locked || 0) !== 1 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSalaryWorkflow(s.id, 'finalize')}
+                          title="Finalize & Lock Salary"
+                          className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canApproveSalaries && Number(s.is_locked || 0) === 1 && (
+                        <button
+                          type="button"
+                          onClick={() => { setUnlockSalTarget(s); setUnlockSalReason(''); }}
+                          title="Unlock Salary"
+                          className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer"
+                        >
+                          <Unlock className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => printDocument({ kind: 'salary-slip', salary: s, settings })}
@@ -4539,6 +4922,16 @@ export function EmployeesView({
                       >
                         <Download className="w-3.5 h-3.5" />
                       </button>
+                      {canEditSalaries && Number(s.is_locked || 0) !== 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setSalDeleteTarget(s)}
+                          title="Delete Salary Record"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -4857,467 +5250,663 @@ export function EmployeesView({
         <FullPageForm
           open={salOpen}
           onClose={() => { setSalOpen(false); setEditingSal(null); }}
-          title={editingSal ? `Edit Salary — ${editingSal.employee_name || ''} (${editingSal.month_label})` : 'Generate Salary (Advanced Attendance & Adjustments)'}
-          description="Automatically calculates overtime, late coming deduction, paid/unpaid leave deduction, allowances, and net payable salary with full manual override."
+          title={editingSal ? `Edit Salary — ${editingSal.employee_name || ''} (${editingSal.month_label})` : 'Record Salary'}
+          description="Deductions and additions are applied automatically from your saved Settings and Attendance. Click Edit on any line to change it."
           backLabel="Back to Salaries"
-          submitLabel={editingSal ? 'Update Salary' : 'Generate & Save Salary'}
+          submitLabel={editingSal ? 'Save Changes' : 'Save Salary'}
           saving={savingSal}
           onSubmit={handleSaveSalary}
-          maxWidthClass="max-w-5xl"
+          maxWidthClass="max-w-3xl"
         >
-          <div className="space-y-4">
-            {/* Section 1: Employee, Month, Basic Salary */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Employee *</label>
-                <SearchableSelect
-                  required
-                  disabled={Boolean(editingSal)}
-                  value={salForm.employee_id}
-                  onChange={(id) => {
-                    const emp = employees.find((x) => String(x.id) === id);
-                    setSalAutoSyncKey('');
-                    setSalForm({
-                      ...salForm,
-                      employee_id: id,
-                      salary_type: (emp?.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Contract',
-                      base_salary: String(emp?.monthly_salary || 0),
-                      late_deduction_manual: false,
-                      ot_manual: false,
-                      leave_deduction_manual: false,
-                      late_deduction_rate: '',
-                      ot_rate: '',
-                    });
-                  }}
-                  ariaLabel="Employee"
-                  placeholder={employees.length === 0 ? 'No employees yet' : 'Select employee'}
-                  searchPlaceholder="Search employee name, code, phone..."
-                  emptyMessage="No employees found"
-                  options={employees.map((e) => ({
-                    value: String(e.id),
-                    label: `${e.employee_code} — ${e.full_name}`,
-                    sublabel: [e.designation, e.salary_type || 'Monthly', e.phone].filter(Boolean).join(' · ') || undefined,
-                    keywords: `${e.employee_code} ${e.full_name} ${e.designation || ''} ${e.phone || ''}`,
-                  }))}
-                />
-              </div>
-              <div>
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Salary Month *</label>
-                <input
-                  required
-                  type="month"
-                  disabled={Boolean(editingSal)}
-                  value={salForm.month_key}
-                  onChange={(e) => {
-                    const mk = e.target.value;
-                    if (!mk) return;
-                    setSalAutoSyncKey('');
-                    setSalForm({ ...salForm, month_key: mk, month_label: monthKeyToLabel(mk) });
-                  }}
-                  className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-600"
-                />
-              </div>
-              <div>
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">
-                  {salForm.salary_type === 'Daily' ? `Daily Rate (${currency}) *` : `Basic Salary (${currency}) *`}
-                </label>
-                <input
-                  required
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={salForm.base_salary}
-                  onChange={(e) => setSalForm({ ...salForm, base_salary: e.target.value })}
-                  className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Working Days</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={salForm.working_days}
-                  onChange={(e) => {
-                    setSalAutoSyncKey('');
-                    setSalForm({ ...salForm, working_days: e.target.value });
-                  }}
-                  className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
-                />
-              </div>
-            </div>
+          {(() => {
+            const selectedEmp = employees.find((x) => String(x.id) === salForm.employee_id);
+            const lateModeLabel =
+              salForm.late_deduction_mode === 'per_hour'
+                ? 'Per Hour'
+                : salForm.late_deduction_mode === 'repeated_late'
+                ? 'Repeated Late'
+                : salForm.late_deduction_mode === 'none'
+                ? 'Disabled'
+                : 'Per Minute';
+            const totalAdditions = salaryCalc.otAmount + salaryCalc.bonus + salaryCalc.otherAllowances + (salaryCalc.manualAdjustment > 0 ? salaryCalc.manualAdjustment : 0);
+            const totalDeductions =
+              salaryCalc.lateDeduction +
+              salaryCalc.leaveDeduction +
+              salaryCalc.absentHalfDeduction +
+              salaryCalc.advanceAmount +
+              salaryCalc.otherDeductions +
+              salaryCalc.deductions +
+              (salaryCalc.manualAdjustment < 0 ? Math.abs(salaryCalc.manualAdjustment) : 0);
+            const isRowOpen = (key: string) => salShowAllEdit || Boolean(salEditRows[key]);
+            const toggleRow = (key: string) => setSalEditRows((prev) => ({ ...prev, [key]: !prev[key] }));
+            const policyObj = salPreview?.resolved_policy as { isCustomPolicy?: boolean } | undefined;
 
-            {/* Live Attendance Sync Strip */}
-            <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-[#172554]">
-                  <CalendarCheck2 className="w-4 h-4 text-[#1D4ED8]" />
-                  Attendance &amp; Rate Basis — {monthKeyToLabel(salForm.month_key)}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-slate-700 font-mono">
-                  <span>Daily: <strong>{formatCurrency(salaryCalc.dailySalary, currency)}</strong></span>
-                  <span>Hourly: <strong>{formatCurrency(salaryCalc.hourlyRate, currency)}</strong></span>
-                  {salPreview && (
-                    <>
-                      <span>Present: <strong className="text-emerald-700">{salPreview.summary.presentDays}</strong></span>
-                      <span>Absent: <strong className="text-rose-700">{salPreview.summary.absentDays}</strong></span>
-                      <span>Late: <strong className="text-amber-700">{salPreview.summary.totalLateMinutes || 0}m</strong></span>
-                      <span>OT: <strong className="text-[#1D4ED8]">{formatMinutesDuration(salPreview.summary.totalOvertimeMinutes)}</strong></span>
-                    </>
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <select
-                  aria-label="Salary type"
-                  value={salForm.salary_type}
-                  onChange={(e) => setSalForm({ ...salForm, salary_type: e.target.value as 'Monthly' | 'Daily' | 'Contract' })}
-                  className="px-2.5 py-1.5 text-[12px] bg-white border border-blue-200 rounded-lg"
-                >
-                  <option value="Monthly">Monthly</option>
-                  <option value="Daily">Daily Wage</option>
-                  <option value="Contract">Contract</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={!salForm.employee_id || loadingSalPreview}
-                  onClick={() => void handleSyncFromAttendance()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold bg-white border border-blue-300 text-[#1D4ED8] hover:bg-blue-100/70 rounded-lg cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingSalPreview ? 'animate-spin' : ''}`} />
-                  {loadingSalPreview ? 'Syncing...' : 'Sync from Attendance'}
-                </button>
-              </div>
-            </div>
+            return (
+              <div className="space-y-4">
+                {/* Step 1: Select Employee & Month */}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                    <div className="sm:col-span-6">
+                      <label className="block text-[12.5px] font-semibold text-slate-700 mb-1">Employee *</label>
+                      <SearchableSelect
+                        required
+                        disabled={Boolean(editingSal)}
+                        value={salForm.employee_id}
+                        onChange={(id) => {
+                          const emp = employees.find((x) => String(x.id) === id);
+                          setSalAutoSyncKey('');
+                          setSalEditRows({});
+                          setSalPaidLinked(true);
+                          setSalForm({
+                            ...salForm,
+                            employee_id: id,
+                            salary_type: (emp?.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+                            base_salary: String(emp?.monthly_salary || 0),
+                            late_deduction_manual: false,
+                            ot_manual: false,
+                            leave_deduction_manual: false,
+                            late_deduction_rate: '',
+                            ot_rate: '',
+                            bonus: '0',
+                            other_allowances: '0',
+                            other_deductions: '0',
+                            advance_amount: '0',
+                            manual_adjustment: '0',
+                            amount: String(emp?.monthly_salary || 0),
+                          });
+                        }}
+                        ariaLabel="Employee"
+                        placeholder={employees.length === 0 ? 'No employees yet' : 'Select employee'}
+                        searchPlaceholder="Search name, ID, phone..."
+                        emptyMessage="No employees found"
+                        options={employees.map((e) => ({
+                          value: String(e.id),
+                          label: `${e.employee_code} — ${e.full_name}`,
+                          sublabel: [e.designation, e.salary_type || 'Monthly'].filter(Boolean).join(' · ') || undefined,
+                          keywords: `${e.employee_code} ${e.full_name} ${e.designation || ''} ${e.phone || ''}`,
+                        }))}
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[12.5px] font-semibold text-slate-700 mb-1">Month *</label>
+                      <input
+                        required
+                        type="month"
+                        disabled={Boolean(editingSal)}
+                        value={salForm.month_key}
+                        onChange={(e) => {
+                          const mk = e.target.value;
+                          if (!mk) return;
+                          setSalAutoSyncKey('');
+                          setSalEditRows({});
+                          setSalPaidLinked(true);
+                          setSalForm({ ...salForm, month_key: mk, month_label: monthKeyToLabel(mk) });
+                        }}
+                        className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-600"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[12.5px] font-semibold text-slate-700 mb-1">
+                        {salForm.salary_type === 'Daily' ? 'Daily Rate' : salForm.salary_type === 'Hourly' ? 'Hourly Rate' : 'Basic Salary'} ({currency})
+                      </label>
+                      <input
+                        required
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={salForm.base_salary}
+                        onChange={(e) => setSalForm({ ...salForm, base_salary: e.target.value })}
+                        className="w-full px-3 py-2 text-[13px] font-mono font-semibold border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
 
-            {/* Section 2: Late Coming Deduction, Overtime Payment, Leave / Chutti Deduction */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
-              {/* Late Coming Deduction Card */}
-              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[13px] font-semibold text-rose-800 flex items-center gap-1.5">
-                    <Clock className="w-4 h-4" /> Late Coming Deduction
-                  </div>
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={salForm.late_deduction_manual}
-                      onChange={(e) => {
-                        const manual = e.target.checked;
-                        setSalForm({
-                          ...salForm,
-                          late_deduction_manual: manual,
-                          late_deduction: manual ? String(salaryCalc.lateDeduction) : String(salaryCalc.autoLateDeduction),
-                        });
-                      }}
-                      className="accent-rose-600"
-                    />
-                    Manual
-                  </label>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">Late Minutes</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
-                      value={salForm.late_minutes}
-                      onChange={(e) => setSalForm({ ...salForm, late_minutes: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-[13px] font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">Rate / Min</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      placeholder={String(salaryCalc.lateDeductionRate)}
-                      value={salForm.late_deduction_rate}
-                      onChange={(e) => setSalForm({ ...salForm, late_deduction_rate: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-[13px] font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11.5px] font-medium text-slate-600 mb-1">
-                    Late Deduction ({currency}) {salForm.late_deduction_manual ? '· Manual Override' : '· Auto'}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    disabled={!salForm.late_deduction_manual}
-                    value={salForm.late_deduction_manual ? salForm.late_deduction : String(salaryCalc.autoLateDeduction)}
-                    onChange={(e) => setSalForm({ ...salForm, late_deduction: e.target.value })}
-                    className={`w-full px-2.5 py-1.5 text-[13px] font-mono font-semibold border rounded-lg ${
-                      salForm.late_deduction_manual
-                        ? 'border-rose-400 bg-rose-50/40 text-rose-800'
-                        : 'border-slate-200 bg-slate-50 text-rose-700'
-                    }`}
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {salaryCalc.lateMinutes} min × {salaryCalc.lateDeductionRate.toFixed(2)} = {formatCurrency(salaryCalc.autoLateDeduction, currency)}
-                  </p>
-                </div>
-              </div>
-
-              {/* Overtime (OT) Payment Card */}
-              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[13px] font-semibold text-emerald-800">Overtime (OT) Payment</div>
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={salForm.ot_manual}
-                      onChange={(e) => {
-                        const manual = e.target.checked;
-                        setSalForm({
-                          ...salForm,
-                          ot_manual: manual,
-                          ot_amount: manual ? String(salaryCalc.otAmount) : String(salaryCalc.autoOtAmount),
-                        });
-                      }}
-                      className="accent-emerald-600"
-                    />
-                    Manual
-                  </label>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">OT Hours</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.25"
-                      value={salForm.ot_hours}
-                      onChange={(e) => setSalForm({ ...salForm, ot_hours: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-[13px] font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">OT Rate / Hr</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      placeholder={String(salaryCalc.hourlyRate)}
-                      value={salForm.ot_rate}
-                      onChange={(e) => setSalForm({ ...salForm, ot_rate: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-[13px] font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11.5px] font-medium text-slate-600 mb-1">
-                    OT Amount ({currency}) {salForm.ot_manual ? '· Manual Override' : '· Auto'}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    disabled={!salForm.ot_manual}
-                    value={salForm.ot_manual ? salForm.ot_amount : String(salaryCalc.autoOtAmount)}
-                    onChange={(e) => setSalForm({ ...salForm, ot_amount: e.target.value })}
-                    className={`w-full px-2.5 py-1.5 text-[13px] font-mono font-semibold border rounded-lg ${
-                      salForm.ot_manual
-                        ? 'border-emerald-400 bg-emerald-50/40 text-emerald-800'
-                        : 'border-slate-200 bg-slate-50 text-emerald-700'
-                    }`}
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {salaryCalc.otHours} hrs × {formatCurrency(salaryCalc.otRate, currency)} = {formatCurrency(salaryCalc.autoOtAmount, currency)}
-                  </p>
-                </div>
-              </div>
-
-              {/* Leave / Chutti Deduction Card */}
-              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[13px] font-semibold text-amber-800">Leave / Chutti Deduction</div>
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={salForm.leave_deduction_manual}
-                      onChange={(e) => {
-                        const manual = e.target.checked;
-                        setSalForm({
-                          ...salForm,
-                          leave_deduction_manual: manual,
-                          leave_deduction: manual ? String(salaryCalc.leaveDeduction) : String(salaryCalc.autoLeaveDeduction),
-                        });
-                      }}
-                      className="accent-amber-600"
-                    />
-                    Manual
-                  </label>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">Paid Leave (0 Ded.)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={31}
-                      step="0.5"
-                      value={salForm.paid_leave_days}
-                      onChange={(e) => setSalForm({ ...salForm, paid_leave_days: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-[13px] font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">Unpaid Leave</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={31}
-                      step="0.5"
-                      value={salForm.unpaid_leave_days}
-                      onChange={(e) => setSalForm({ ...salForm, unpaid_leave_days: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-[13px] font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11.5px] font-medium text-slate-600 mb-1">
-                    Leave Deduction ({currency}) {salForm.leave_deduction_manual ? '· Manual Override' : '· Auto'}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    disabled={!salForm.leave_deduction_manual}
-                    value={salForm.leave_deduction_manual ? salForm.leave_deduction : String(salaryCalc.autoLeaveDeduction)}
-                    onChange={(e) => setSalForm({ ...salForm, leave_deduction: e.target.value })}
-                    className={`w-full px-2.5 py-1.5 text-[13px] font-mono font-semibold border rounded-lg ${
-                      salForm.leave_deduction_manual
-                        ? 'border-amber-400 bg-amber-50/40 text-amber-900'
-                        : 'border-slate-200 bg-slate-50 text-rose-700'
-                    }`}
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {salaryCalc.unpaidLeaveDays} unpaid × {formatCurrency(salaryCalc.dailySalary, currency)} = {formatCurrency(salaryCalc.autoLeaveDeduction, currency)}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 3: Other Allowances, Deductions & Payment */}
-            <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Other Allowances (+)</label>
-                  <input type="number" min={0} step="0.01" value={salForm.other_allowances} onChange={(e) => setSalForm({ ...salForm, other_allowances: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Other Deductions (−)</label>
-                  <input type="number" min={0} step="0.01" value={salForm.other_deductions} onChange={(e) => setSalForm({ ...salForm, other_deductions: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Advance Adjusted (−)</label>
-                  <input type="number" min={0} step="0.01" value={salForm.advance_amount} onChange={(e) => setSalForm({ ...salForm, advance_amount: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Bonus (+)</label>
-                  <input type="number" min={0} step="0.01" value={salForm.bonus} onChange={(e) => setSalForm({ ...salForm, bonus: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[12px] font-medium text-slate-700">Paid Amount *</label>
+                  {/* Auto-Applied Settings & Attendance Strip */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      {selectedEmp && (
+                        <EmployeeAvatar name={selectedEmp.full_name} photoDataUrl={selectedEmp.photo_data_url} size="xs" />
+                      )}
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                        <CalendarCheck2 className="w-3.5 h-3.5" />
+                        {loadingSalPreview ? 'Calculating...' : 'Auto from Settings & Attendance'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                        {policyObj?.isCustomPolicy ? 'Individual Rules' : 'Company Defaults'}
+                      </span>
+                      <span className="text-slate-500">
+                        {salForm.working_days}d · Late: {lateModeLabel}
+                      </span>
+                      {salPreview && (
+                        <span className="text-slate-600 font-mono text-[11.5px]">
+                          P:{salPreview.summary.presentDays} · A:{salPreview.summary.absentDays} · H:{salPreview.summary.halfDays} · Late:{salPreview.summary.totalLateMinutes || 0}m · OT:{salForm.ot_hours}h
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setSalForm({ ...salForm, amount: String(salaryCalc.netSalary) })}
-                      className="text-[11px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                      disabled={!salForm.employee_id || loadingSalPreview}
+                      onClick={() => void handleSyncFromAttendance()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
                     >
-                      Fill Net
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingSalPreview ? 'animate-spin' : ''}`} />
+                      Re-sync Auto
                     </button>
                   </div>
-                  <input required type="number" min={0} step="0.01" value={salForm.amount} onChange={(e) => setSalForm({ ...salForm, amount: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
                 </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Method</label>
-                  <SearchableSelect
-                    value={salForm.payment_method}
-                    onChange={(val) => setSalForm({ ...salForm, payment_method: val })}
-                    ariaLabel="Salary payment method"
-                    placeholder="Select method"
-                    searchPlaceholder="Search methods..."
-                    options={methodNames.map((m) => ({ value: m, label: m }))}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Date *</label>
-                  <input required type="date" value={salForm.payment_date} onChange={(e) => setSalForm({ ...salForm, payment_date: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Adjustment Reason (Logged)</label>
-                  <input type="text" value={salForm.adjustment_reason} onChange={(e) => setSalForm({ ...salForm, adjustment_reason: e.target.value })} placeholder="e.g. Late waived, extra OT" className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Notes</label>
-                  <input type="text" value={salForm.notes} onChange={(e) => setSalForm({ ...salForm, notes: e.target.value })} placeholder="Optional payroll notes..." className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Manual Adj. (+/−)</label>
-                  <input type="number" step="0.01" value={salForm.manual_adjustment} onChange={(e) => setSalForm({ ...salForm, manual_adjustment: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
-                </div>
-              </div>
-            </div>
+                {/* Step 2: Clean Auto-Calculated Salary Receipt */}
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[14px] font-bold text-[#1E293B]">Salary Breakdown</h3>
+                      <p className="text-[11.5px] text-slate-500">
+                        Review the automatic figures below. Click Edit next to any line if you want to adjust it.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSalShowAllEdit((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold rounded-lg border border-blue-200 bg-blue-50 text-[#1D4ED8] hover:bg-blue-100 cursor-pointer shrink-0"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      {salShowAllEdit ? 'Done Editing' : 'Edit All'}
+                    </button>
+                  </div>
 
-            {/* Section 4: Live Formula Summary */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-[12px]">
-                <div>
-                  <div className="text-slate-500">Basic Salary</div>
-                  <div className="font-mono font-semibold text-slate-900 mt-0.5">{formatCurrency(Number(salForm.base_salary) || 0, currency)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">+ Overtime</div>
-                  <div className="font-mono font-semibold text-emerald-700 mt-0.5">+{formatCurrency(salaryCalc.otAmount, currency)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">+ Allowances / Bonus</div>
-                  <div className="font-mono font-semibold text-emerald-700 mt-0.5">+{formatCurrency(salaryCalc.otherAllowances + salaryCalc.bonus, currency)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">− Late Deduction</div>
-                  <div className="font-mono font-semibold text-rose-700 mt-0.5">−{formatCurrency(salaryCalc.lateDeduction, currency)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">− Unpaid Leave</div>
-                  <div className="font-mono font-semibold text-rose-700 mt-0.5">−{formatCurrency(salaryCalc.leaveDeduction, currency)}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">− Other / Adv.</div>
-                  <div className="font-mono font-semibold text-rose-700 mt-0.5">
-                    −{formatCurrency(salaryCalc.otherDeductions + salaryCalc.deductions + salaryCalc.advanceAmount + salaryCalc.absentHalfDeduction, currency)}
+                  <div className="divide-y divide-slate-100 text-[13px]">
+                    {/* Basic Salary */}
+                    <div className="px-4 py-3 flex items-center justify-between bg-slate-50/40">
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          {salForm.salary_type === 'Daily' ? 'Earned Wages' : 'Basic Salary'}
+                        </div>
+                        <div className="text-[11.5px] text-slate-500">
+                          Daily {formatCurrency(salaryCalc.dailySalary, currency)} · Hourly {formatCurrency(salaryCalc.hourlyRate, currency)}
+                        </div>
+                      </div>
+                      <div className="font-mono font-bold text-[14.5px] text-slate-900">
+                        {formatCurrency(salForm.salary_type === 'Daily' ? salaryCalc.earnedPayable : Number(salForm.base_salary) || 0, currency)}
+                      </div>
+                    </div>
+
+                    {/* ADDITIONS */}
+                    <div className="px-4 py-2 bg-emerald-50/50 text-[11px] font-bold uppercase tracking-wider text-emerald-800 flex items-center justify-between">
+                      <span>Additions (+)</span>
+                      <span className="font-mono">+{formatCurrency(totalAdditions, currency)}</span>
+                    </div>
+
+                    {/* Overtime Row */}
+                    <div className="px-4 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800 flex items-center gap-1.5">
+                            Overtime (OT)
+                            {salForm.ot_manual && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Edited</span>}
+                          </div>
+                          <div className="text-[11.5px] text-slate-500">
+                            {Number(salForm.holiday_ot_hours || 0) > 0
+                              ? `Normal ${salForm.normal_ot_hours}h + Holiday ${salForm.holiday_ot_hours}h`
+                              : `${salForm.ot_hours || 0} hr(s) · Auto from approved OT / attendance`}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono font-semibold text-emerald-700">+{formatCurrency(salaryCalc.otAmount, currency)}</span>
+                          <button type="button" onClick={() => toggleRow('ot')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Overtime">
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {isRowOpen('ot') && (
+                        <div className="grid grid-cols-3 gap-2 pt-1.5 pl-2 border-l-2 border-emerald-200">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">OT Hours</label>
+                            <input type="number" min={0} step="0.25" value={salForm.ot_hours} onChange={(e) => setSalForm({ ...salForm, ot_hours: e.target.value, ot_manual: false })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Rate / Hr</label>
+                            <input type="number" min={0} step="0.01" value={salForm.ot_rate} onChange={(e) => setSalForm({ ...salForm, ot_rate: e.target.value, ot_manual: false })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Final OT Amount</label>
+                            <input type="number" min={0} step="0.01" value={salForm.ot_manual ? salForm.ot_amount : String(salaryCalc.otAmount)} onChange={(e) => setSalForm({ ...salForm, ot_manual: true, ot_amount: e.target.value })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono font-semibold border border-emerald-300 rounded-lg" />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Bonus Row */}
+                    <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-800">Bonus</div>
+                        <div className="text-[11.5px] text-slate-500">
+                          {Number(salPreview?.defaults?.bonus || 0) > 0 ? `Default from Settings: ${formatCurrency(Number(salPreview?.defaults?.bonus || 0), currency)}` : 'Optional bonus'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        {isRowOpen('bonus') ? (
+                          <input type="number" min={0} step="0.01" value={salForm.bonus} onChange={(e) => setSalForm({ ...salForm, bonus: e.target.value })} className="w-32 px-2.5 py-1.5 text-[13px] font-mono text-right border border-emerald-300 rounded-lg" />
+                        ) : (
+                          <span className="font-mono font-semibold text-emerald-700">+{formatCurrency(salaryCalc.bonus, currency)}</span>
+                        )}
+                        <button type="button" onClick={() => toggleRow('bonus')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Bonus">
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Other Allowances Row */}
+                    <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-800">Other Allowances</div>
+                        <div className="text-[11.5px] text-slate-500">Conveyance, food, or special allowance</div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        {isRowOpen('allow') ? (
+                          <input type="number" min={0} step="0.01" value={salForm.other_allowances} onChange={(e) => setSalForm({ ...salForm, other_allowances: e.target.value })} className="w-32 px-2.5 py-1.5 text-[13px] font-mono text-right border border-emerald-300 rounded-lg" />
+                        ) : (
+                          <span className="font-mono font-semibold text-emerald-700">+{formatCurrency(salaryCalc.otherAllowances, currency)}</span>
+                        )}
+                        <button type="button" onClick={() => toggleRow('allow')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Allowances">
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* DEDUCTIONS */}
+                    <div className="px-4 py-2 bg-rose-50/50 text-[11px] font-bold uppercase tracking-wider text-rose-800 flex items-center justify-between">
+                      <span>Deductions (−)</span>
+                      <span className="font-mono">−{formatCurrency(totalDeductions, currency)}</span>
+                    </div>
+
+                    {/* Late Coming Row */}
+                    <div className="px-4 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800 flex items-center gap-1.5">
+                            Late Coming Deduction
+                            {salForm.late_deduction_manual && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Edited</span>}
+                          </div>
+                          <div className="text-[11.5px] text-slate-500">
+                            {salForm.late_minutes || 0} min ({salForm.late_days || 0} day(s)) · Rule: {lateModeLabel}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono font-semibold text-rose-700">−{formatCurrency(salaryCalc.lateDeduction, currency)}</span>
+                          <button type="button" onClick={() => toggleRow('late')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Late Deduction">
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {isRowOpen('late') && (
+                        <div className="grid grid-cols-3 gap-2 pt-1.5 pl-2 border-l-2 border-rose-200">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Late Minutes</label>
+                            <input type="number" min={0} step={1} value={salForm.late_minutes} onChange={(e) => setSalForm({ ...salForm, late_minutes: e.target.value, late_deduction_manual: false })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Rate / Min</label>
+                            <input type="number" min={0} step="0.01" value={salForm.late_deduction_rate} onChange={(e) => setSalForm({ ...salForm, late_deduction_rate: e.target.value, late_deduction_manual: false })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Final Deduction</label>
+                            <input type="number" min={0} step="0.01" value={salForm.late_deduction_manual ? salForm.late_deduction : String(salaryCalc.lateDeduction)} onChange={(e) => setSalForm({ ...salForm, late_deduction_manual: true, late_deduction: e.target.value })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono font-semibold border border-rose-300 rounded-lg" />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Unpaid Leave Row */}
+                    <div className="px-4 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800 flex items-center gap-1.5">
+                            Unpaid Leave Deduction
+                            {salForm.leave_deduction_manual && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Edited</span>}
+                          </div>
+                          <div className="text-[11.5px] text-slate-500">
+                            {salForm.unpaid_leave_days || 0} unpaid · {salForm.paid_leave_days || 0} paid (0 deduction)
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono font-semibold text-rose-700">−{formatCurrency(salaryCalc.leaveDeduction, currency)}</span>
+                          <button type="button" onClick={() => toggleRow('leave')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Leave Deduction">
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {isRowOpen('leave') && (
+                        <div className="grid grid-cols-3 gap-2 pt-1.5 pl-2 border-l-2 border-rose-200">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Paid Leave Days</label>
+                            <input type="number" min={0} max={31} step="0.5" value={salForm.paid_leave_days} onChange={(e) => setSalForm({ ...salForm, paid_leave_days: e.target.value })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Unpaid Leave Days</label>
+                            <input type="number" min={0} max={31} step="0.5" value={salForm.unpaid_leave_days} onChange={(e) => setSalForm({ ...salForm, unpaid_leave_days: e.target.value, leave_deduction_manual: false })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">Final Deduction</label>
+                            <input type="number" min={0} step="0.01" value={salForm.leave_deduction_manual ? salForm.leave_deduction : String(salaryCalc.leaveDeduction)} onChange={(e) => setSalForm({ ...salForm, leave_deduction_manual: true, leave_deduction: e.target.value })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono font-semibold border border-rose-300 rounded-lg" />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Absent / Half-Day Row (shown when > 0 or editing all) */}
+                    {(salaryCalc.absentHalfDeduction > 0 || Number(salForm.absent_days) > 0 || Number(salForm.half_days) > 0 || salShowAllEdit) && (
+                      <div className="px-4 py-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-medium text-slate-800">Absent / Half-Day Deduction</div>
+                            <div className="text-[11.5px] text-slate-500">
+                              {salForm.absent_days || 0} absent · {salForm.half_days || 0} half day(s)
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <span className="font-mono font-semibold text-rose-700">−{formatCurrency(salaryCalc.absentHalfDeduction, currency)}</span>
+                            <button type="button" onClick={() => toggleRow('absent')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Absent / Half Days">
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {isRowOpen('absent') && (
+                          <div className="grid grid-cols-2 gap-2 pt-1.5 pl-2 border-l-2 border-rose-200">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-0.5">Absent Days</label>
+                              <input type="number" min={0} max={31} step="0.5" value={salForm.absent_days} onChange={(e) => setSalForm({ ...salForm, absent_days: e.target.value })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-0.5">Half Days</label>
+                              <input type="number" min={0} max={31} step="0.5" value={salForm.half_days} onChange={(e) => setSalForm({ ...salForm, half_days: e.target.value })} className="w-full px-2.5 py-1.5 text-[12.5px] font-mono border border-slate-300 rounded-lg" />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Advance Salary Row */}
+                    <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-800">Advance Salary</div>
+                        <div className="text-[11.5px] text-slate-500">
+                          {Number(salPreview?.pending_advances_total || 0) > 0
+                            ? `Auto-pulled pending advance (${formatCurrency(Number(salPreview?.pending_advances_total || 0), currency)})`
+                            : 'Salary advance to deduct this month'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        {isRowOpen('advance') ? (
+                          <input type="number" min={0} step="0.01" value={salForm.advance_amount} onChange={(e) => setSalForm({ ...salForm, advance_amount: e.target.value })} className="w-32 px-2.5 py-1.5 text-[13px] font-mono text-right border border-rose-300 rounded-lg" />
+                        ) : (
+                          <span className="font-mono font-semibold text-rose-700">−{formatCurrency(salaryCalc.advanceAmount, currency)}</span>
+                        )}
+                        <button type="button" onClick={() => toggleRow('advance')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Advance">
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Other Deductions Row */}
+                    <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-800">Other Deductions</div>
+                        <div className="text-[11.5px] text-slate-500">
+                          {Number(salPreview?.defaults?.otherDeductions || 0) > 0
+                            ? `Default from Settings: ${formatCurrency(Number(salPreview?.defaults?.otherDeductions || 0), currency)}`
+                            : 'Any other authorized deduction'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        {isRowOpen('otherDed') ? (
+                          <input type="number" min={0} step="0.01" value={salForm.other_deductions} onChange={(e) => setSalForm({ ...salForm, other_deductions: e.target.value })} className="w-32 px-2.5 py-1.5 text-[13px] font-mono text-right border border-rose-300 rounded-lg" />
+                        ) : (
+                          <span className="font-mono font-semibold text-rose-700">−{formatCurrency(salaryCalc.otherDeductions, currency)}</span>
+                        )}
+                        <button type="button" onClick={() => toggleRow('otherDed')} className="p-1.5 rounded-lg text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer" title="Edit Other Deductions">
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Optional Manual Adjustment Row */}
+                    {isRowOpen('adj') || Number(salForm.manual_adjustment || 0) !== 0 ? (
+                      <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+                        <div>
+                          <div className="font-medium text-slate-800">Manual Adjustment (+/−)</div>
+                          <div className="text-[11.5px] text-slate-500">Use negative (−) to deduct, positive (+) to add</div>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <input type="number" step="0.01" value={salForm.manual_adjustment} onChange={(e) => setSalForm({ ...salForm, manual_adjustment: e.target.value })} className="w-32 px-2.5 py-1.5 text-[13px] font-mono text-right border border-slate-300 rounded-lg" />
+                          <button type="button" onClick={() => toggleRow('adj')} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer" title="Toggle">
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* NET PAYABLE BAR */}
+                    <div className="px-4 py-3.5 bg-[#1B365D] text-white flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11.5px] uppercase tracking-wider text-blue-200 font-semibold">Net Payable Salary</div>
+                        <div className="text-[12px] text-blue-100/90 mt-0.5">
+                          Additions +{formatCurrency(totalAdditions, currency)} · Deductions −{formatCurrency(totalDeductions, currency)}
+                        </div>
+                      </div>
+                      <div className="text-[22px] font-bold font-mono">{formatCurrency(salaryCalc.netSalary, currency)}</div>
+                    </div>
                   </div>
                 </div>
-                <div className="bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1">
-                  <div className="text-[#172554] font-semibold text-[11px]">Net Payable</div>
-                  <div className="font-mono font-bold text-[#1D4ED8] text-[14.5px]">{formatCurrency(salaryCalc.netSalary, currency)}</div>
+
+                {/* Step 3: Payment Details */}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[12.5px] font-semibold text-slate-700">Paid Amount ({currency}) *</label>
+                        {!salPaidLinked && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSalPaidLinked(true);
+                              setSalForm({ ...salForm, amount: String(salaryCalc.netSalary) });
+                            }}
+                            className="text-[11px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                          >
+                            Use Full Net
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        required
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={salPaidLinked ? String(salaryCalc.netSalary) : salForm.amount}
+                        onChange={(e) => {
+                          setSalPaidLinked(false);
+                          setSalForm({ ...salForm, amount: e.target.value });
+                        }}
+                        className="w-full px-3 py-2 text-[13.5px] font-mono font-semibold border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12.5px] font-semibold text-slate-700 mb-1">Payment Method</label>
+                      <SearchableSelect
+                        value={salForm.payment_method}
+                        onChange={(val) => setSalForm({ ...salForm, payment_method: val })}
+                        ariaLabel="Salary payment method"
+                        placeholder="Select method"
+                        searchPlaceholder="Search methods..."
+                        options={methodNames.map((m) => ({ value: m, label: m }))}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12.5px] font-semibold text-slate-700 mb-1">Payment Date *</label>
+                      <input required type="date" value={salForm.payment_date} onChange={(e) => setSalForm({ ...salForm, payment_date: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[12.5px]">
+                    <div className="flex items-center gap-3 font-mono">
+                      <span className="text-emerald-700">Paid: <strong>{formatCurrency(effectivePaidAmount, currency)}</strong></span>
+                      <span className="text-amber-700">Remaining: <strong>{formatCurrency(effectiveRemaining, currency)}</strong></span>
+                      <StatusText status={effectiveSalStatus} />
+                    </div>
+                    {!isRowOpen('adj') && Number(salForm.manual_adjustment || 0) === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleRow('adj')}
+                        className="text-[12px] font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                      >
+                        + Add Manual Adjustment
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <input
+                      type="text"
+                      value={salForm.adjustment_reason}
+                      onChange={(e) => setSalForm({ ...salForm, adjustment_reason: e.target.value })}
+                      placeholder="Edit reason (optional — logged in history)"
+                      className="w-full px-3 py-2 text-[12.5px] border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={salForm.notes}
+                      onChange={(e) => setSalForm({ ...salForm, notes: e.target.value })}
+                      placeholder="Notes (optional)"
+                      className="w-full px-3 py-2 text-[12.5px] border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                    />
+                  </div>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 text-[12.5px]">
-                <span className="text-slate-500">
-                  Formula: Basic Salary + OT − Late − Unpaid Leave − Other Ded. + Other Allowances
-                </span>
-                <div className="flex items-center gap-4 font-mono">
-                  <span className="text-emerald-700">Paid: <strong>{formatCurrency(salaryCalc.paidAmount, currency)}</strong></span>
-                  <span className="text-amber-700">Remaining: <strong>{formatCurrency(salaryCalc.remainingSalary, currency)}</strong></span>
-                  <StatusText status={salaryCalc.status} />
-                </div>
+            );
+          })()}
+        </FullPageForm>
+
+        <Dialog open={bulkPayrollOpen} onClose={() => setBulkPayrollOpen(false)} title="Generate Monthly Payroll">
+          <form onSubmit={handleGenerateBulkPayroll} className="space-y-4">
+            <p className="text-[13px] text-slate-600">
+              Calculates basic salary, approved normal &amp; holiday overtime, late deductions, unpaid/half-day leave deductions, bonuses, and approved advances using each employee&apos;s active policy. Existing records for the selected month are safely skipped.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Payroll Month</label>
+                <input
+                  type="month"
+                  required
+                  value={bulkPayrollMonth}
+                  onChange={(e) => setBulkPayrollMonth(e.target.value)}
+                  className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Date</label>
+                <input
+                  type="date"
+                  required
+                  value={bulkPayrollDate}
+                  onChange={(e) => setBulkPayrollDate(e.target.value)}
+                  className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Method</label>
+                <select
+                  value={bulkPayrollMethod}
+                  onChange={(e) => setBulkPayrollMethod(e.target.value)}
+                  className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Cheque">Cheque</option>
+                </select>
               </div>
             </div>
-          </div>
-        </FullPageForm>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[12.5px] font-medium text-slate-700">
+                  Employees ({bulkPayrollEmpIds.length} selected)
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBulkPayrollEmpIds(
+                      bulkPayrollEmpIds.length > 0 ? [] : employees.filter((e) => e.is_active !== 0).map((e) => e.id)
+                    )
+                  }
+                  className="text-[12px] text-[#1D4ED8] font-medium cursor-pointer"
+                >
+                  {bulkPayrollEmpIds.length > 0 ? 'Clear all' : 'Select all active'}
+                </button>
+              </div>
+              <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {employees.filter((e) => e.is_active !== 0).map((emp) => {
+                  const checked = bulkPayrollEmpIds.includes(emp.id);
+                  return (
+                    <label key={emp.id} className="flex items-center gap-2.5 px-3 py-2 text-[13px] cursor-pointer hover:bg-slate-50">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setBulkPayrollEmpIds((prev) =>
+                            checked ? prev.filter((id) => id !== emp.id) : [...prev, emp.id]
+                          )
+                        }
+                        className="accent-[#1D4ED8]"
+                      />
+                      <span className="font-medium text-slate-800">{emp.full_name}</span>
+                      <span className="text-[11.5px] text-slate-500 font-mono">({emp.employee_code} · {emp.salary_type})</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setBulkPayrollOpen(false)} className="px-4 py-2 rounded-lg border border-slate-300 text-[13px] cursor-pointer">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={generatingBulkPayroll}
+                className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold cursor-pointer"
+              >
+                {generatingBulkPayroll ? 'Generating...' : 'Generate Draft Payroll'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+
+        <Dialog open={Boolean(unlockSalTarget)} onClose={() => setUnlockSalTarget(null)} title="Unlock Finalized Salary">
+          <form onSubmit={handleUnlockSalaryRecord} className="space-y-4">
+            <p className="text-[13px] text-slate-600">
+              Provide a reason to unlock <strong>{unlockSalTarget?.employee_name} ({unlockSalTarget?.month_label})</strong>. This action is logged in the audit trail.
+            </p>
+            <input
+              type="text"
+              required
+              placeholder="Reason for unlocking..."
+              value={unlockSalReason}
+              onChange={(e) => setUnlockSalReason(e.target.value)}
+              className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setUnlockSalTarget(null)} className="px-4 py-2 rounded-lg border border-slate-300 text-[13px] cursor-pointer">Cancel</button>
+              <button type="submit" className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[13px] font-semibold cursor-pointer">Unlock Salary</button>
+            </div>
+          </form>
+        </Dialog>
+
+        <ConfirmDialog
+          open={Boolean(salDeleteTarget)}
+          onClose={() => setSalDeleteTarget(null)}
+          onConfirm={() => void handleDeleteSalaryRecord()}
+          title="Delete Salary Record?"
+          message={`Delete salary record for ${salDeleteTarget?.employee_name || ''} (${salDeleteTarget?.month_label || ''})?`}
+          confirmLabel="Delete"
+        />
       </div>
     );
   }
@@ -5335,16 +5924,90 @@ export function EmployeesView({
         </button>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-        <div className="relative">
+      <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col xl:flex-row gap-3">
+        <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search employees by ID, name, designation, department, or phone..."
+            placeholder="Search by ID, name, designation, department, phone, email, or CNIC..."
             className="w-full pl-9 pr-3 py-2 text-[13.5px] bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-[#1D4ED8]"
           />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by department"
+            value={empDeptFilter}
+            onChange={(e) => setEmpDeptFilter(e.target.value)}
+            className="px-3 py-2 text-[13px] bg-white border border-slate-200 rounded-lg"
+          >
+            <option value="all">All Departments</option>
+            {empDepartments.map((d) => (
+              <option key={d} value={d}>{d}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by status"
+            value={empStatusFilter}
+            onChange={(e) => setEmpStatusFilter(e.target.value)}
+            className="px-3 py-2 text-[13px] bg-white border border-slate-200 rounded-lg"
+          >
+            <option value="all">All Statuses</option>
+            {EMPLOYMENT_STATUS_OPTIONS.map((st) => (
+              <option key={st} value={st}>{st}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter by salary type"
+            value={empSalaryTypeFilter}
+            onChange={(e) => setEmpSalaryTypeFilter(e.target.value)}
+            className="px-3 py-2 text-[13px] bg-white border border-slate-200 rounded-lg"
+          >
+            <option value="all">All Salary Types</option>
+            <option value="Monthly">Monthly</option>
+            <option value="Daily">Daily</option>
+            <option value="Hourly">Hourly</option>
+            <option value="Contract">Contract</option>
+          </select>
+          {(search || empDeptFilter !== 'all' || empStatusFilter !== 'all' || empSalaryTypeFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setEmpDeptFilter('all');
+                setEmpStatusFilter('all');
+                setEmpSalaryTypeFilter('all');
+              }}
+              className="px-2.5 py-2 text-[12.5px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            <button
+              type="button"
+              onClick={() => setEmpViewMode('table')}
+              aria-label="Table view"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[12px] font-semibold cursor-pointer ${
+                empViewMode === 'table' ? 'bg-white text-[#1B365D] shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              Table
+            </button>
+            <button
+              type="button"
+              onClick={() => setEmpViewMode('cards')}
+              aria-label="Card view"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[12px] font-semibold cursor-pointer ${
+                empViewMode === 'cards' ? 'bg-white text-[#1B365D] shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              Cards
+            </button>
+          </div>
         </div>
       </div>
 
@@ -5359,81 +6022,211 @@ export function EmployeesView({
         onBulkDelete={() => setBulkEmpDeleteOpen(true)}
       />
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-              <th className="py-2.5 pl-4 pr-2 w-10">
-                <BulkCheckbox
-                  checked={empSelection.pageAllSelected(allEmployeeIds)}
-                  indeterminate={empSelection.pageSomeSelected(allEmployeeIds)}
-                  onChange={() => empSelection.togglePage(allEmployeeIds)}
-                  ariaLabel="Select all employees"
-                />
-              </th>
-              <th className="py-2.5 px-3">Code</th>
-              <th className="py-2.5 px-4">Full Name</th>
-              <th className="py-2.5 px-4">Designation</th>
-              <th className="py-2.5 px-4">Department</th>
-              <th className="py-2.5 px-4">Phone</th>
-              <th className="py-2.5 px-4 text-right">Salary ({currency})</th>
-              <th className="py-2.5 px-4">Status</th>
-              <th className="py-2.5 px-5 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 text-[13px]">
-            {filteredEmployees.length === 0 ? (
-              <tr>
-                <td colSpan={9} className="py-10 px-5 text-center text-slate-500">
-                  No employees found. Click <strong>Add Employee</strong> above to add your press staff.
-                </td>
-              </tr>
-            ) : filteredEmployees.map((emp) => (
-              <tr
-                key={emp.id}
-                className={`hover:bg-slate-50 ${empSelection.isSelected(emp.id) ? 'bg-blue-50/60 dark:bg-blue-500/10' : ''}`}
-              >
-                <td className="py-3 pl-4 pr-2 w-10">
+      {empViewMode === 'table' ? (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
+                <th className="py-2.5 pl-4 pr-2 w-10">
                   <BulkCheckbox
-                    checked={empSelection.isSelected(emp.id)}
-                    onChange={() => empSelection.toggleOne(emp.id)}
-                    ariaLabel={`Select employee ${emp.full_name}`}
+                    checked={empSelection.pageAllSelected(pageEmployeeIds)}
+                    indeterminate={empSelection.pageSomeSelected(pageEmployeeIds)}
+                    onChange={() => empSelection.togglePage(pageEmployeeIds)}
+                    ariaLabel="Select all employees on this page"
                   />
-                </td>
-                <td className="py-3 px-3 font-mono text-[#1D4ED8] whitespace-nowrap">{emp.employee_code}</td>
-                <td className="py-3 px-4 font-medium text-slate-900">{emp.full_name}</td>
-                <td className="py-3 px-4 text-slate-700">{emp.designation}</td>
-                <td className="py-3 px-4 text-slate-600">{emp.department}</td>
-                <td className="py-3 px-4 font-mono text-[12px]">{emp.phone || '—'}</td>
-                <td className="py-3 px-4 text-right font-mono tabular-nums font-medium">
-                  {formatCurrency(emp.monthly_salary, currency)}
-                  <span className="ml-1 text-[11px] font-sans text-slate-500">
-                    /{emp.salary_type === 'Daily' ? 'day' : emp.salary_type === 'Contract' ? 'contract' : 'mo'}
-                  </span>
-                </td>
-                <td className="py-3 px-4"><StatusText status={emp.is_active === 1 ? 'Active' : 'Inactive'} /></td>
-                <td className="py-3 px-5 text-right whitespace-nowrap">
-                  <div className="inline-flex items-center gap-1">
-                    {canViewSalaries && (
-                      <button type="button" onClick={() => void openEmployeeLateHistory(emp.id)} title="Late Deduction History" aria-label={`Late deduction history for ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer">
-                        <Clock className="w-4 h-4" />
-                      </button>
-                    )}
-                    {canOpenHistory && (
-                      <button type="button" onClick={() => void openHistory(emp)} title="Profile & Attendance History" aria-label={`Profile and attendance history for ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer">
-                        <History className="w-4 h-4" />
-                      </button>
-                    )}
-                    <button type="button" onClick={() => openEditEmp(emp)} title="Edit Employee" aria-label={`Edit employee ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer">
-                      <Edit3 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </td>
+                </th>
+                <th className="py-2.5 px-4">Employee</th>
+                <th className="py-2.5 px-3">ID</th>
+                <th className="py-2.5 px-4">Designation</th>
+                <th className="py-2.5 px-4">Department</th>
+                <th className="py-2.5 px-4">Phone</th>
+                <th className="py-2.5 px-4 text-right">Salary ({currency})</th>
+                <th className="py-2.5 px-4">Status</th>
+                <th className="py-2.5 px-5 text-right">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-[13px]">
+              {filteredEmployees.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-10 px-5 text-center text-slate-500">
+                    No employees found matching your search or filters.
+                  </td>
+                </tr>
+              ) : employeesPager.pageItems.map((emp) => {
+                const empStatus = emp.employment_status || (emp.is_active === 1 ? 'Active' : 'Inactive');
+                return (
+                <tr
+                  key={emp.id}
+                  className={`hover:bg-slate-50 ${empSelection.isSelected(emp.id) ? 'bg-blue-50/60 dark:bg-blue-500/10' : ''}`}
+                >
+                  <td className="py-3 pl-4 pr-2 w-10">
+                    <BulkCheckbox
+                      checked={empSelection.isSelected(emp.id)}
+                      onChange={() => empSelection.toggleOne(emp.id)}
+                      ariaLabel={`Select employee ${emp.full_name}`}
+                    />
+                  </td>
+                  <td className="py-2.5 px-4">
+                    <button
+                      type="button"
+                      onClick={() => setProfileEmp(emp)}
+                      className="flex items-center gap-2.5 text-left group cursor-pointer"
+                    >
+                      <EmployeeAvatar name={emp.full_name} photoDataUrl={emp.photo_data_url} size="sm" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 group-hover:text-[#1D4ED8] truncate">{emp.full_name}</div>
+                        {emp.email && <div className="text-[11px] text-slate-500 truncate">{emp.email}</div>}
+                      </div>
+                    </button>
+                  </td>
+                  <td className="py-3 px-3 font-mono text-[12px] text-[#1D4ED8] whitespace-nowrap">{emp.employee_code}</td>
+                  <td className="py-3 px-4 text-slate-700">{emp.designation}</td>
+                  <td className="py-3 px-4 text-slate-600">{emp.department}</td>
+                  <td className="py-3 px-4 font-mono text-[12px] whitespace-nowrap">{emp.phone || '—'}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap">
+                    {emp.salary_restricted ? (
+                      <span className="text-slate-400 font-sans text-[12px]">Restricted</span>
+                    ) : (
+                      <>
+                        {formatCurrency(emp.monthly_salary, currency)}
+                        <span className="ml-1 text-[11px] font-sans text-slate-500">
+                          /{emp.salary_type === 'Daily' ? 'day' : emp.salary_type === 'Hourly' ? 'hr' : emp.salary_type === 'Contract' ? 'contract' : 'mo'}
+                        </span>
+                      </>
+                    )}
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    <span className={`inline-block text-[11.5px] font-semibold px-2.5 py-0.5 rounded border ${getEmploymentStatusClasses(empStatus)}`}>
+                      {empStatus}
+                    </span>
+                  </td>
+                  <td className="py-3 px-5 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setProfileEmp(emp)}
+                        title="View Full Employee Profile"
+                        aria-label={`View profile for ${emp.full_name}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 cursor-pointer"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">View Profile</span>
+                      </button>
+                      {canViewSalaries && (
+                        <button type="button" onClick={() => void openEmployeeLateHistory(emp.id)} title="Late Deduction History" aria-label={`Late deduction history for ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer">
+                          <Clock className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canOpenHistory && (
+                        <button type="button" onClick={() => void openHistory(emp)} title="Quick Attendance Summary" aria-label={`Profile and attendance history for ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer">
+                          <History className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button type="button" onClick={() => openEditEmp(emp)} title="Edit Employee" aria-label={`Edit employee ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer">
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {filteredEmployees.length === 0 ? (
+            <div className="col-span-full bg-white border border-slate-200 rounded-xl py-12 px-5 text-center text-slate-500">
+              No employees found matching your search or filters.
+            </div>
+          ) : employeesPager.pageItems.map((emp) => {
+            const empStatus = emp.employment_status || (emp.is_active === 1 ? 'Active' : 'Inactive');
+            return (
+              <div
+                key={emp.id}
+                className={`bg-white border rounded-xl p-4 flex flex-col justify-between gap-3 transition hover:shadow-sm ${
+                  empSelection.isSelected(emp.id) ? 'border-[#1D4ED8] ring-1 ring-[#1D4ED8]/30' : 'border-slate-200'
+                }`}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <EmployeeAvatar name={emp.full_name} photoDataUrl={emp.photo_data_url} size="lg" />
+                      <div className="min-w-0">
+                        <h3 className="text-[14.5px] font-bold text-slate-900 truncate">{emp.full_name}</h3>
+                        <p className="font-mono text-[11.5px] text-[#1D4ED8]">{emp.employee_code}</p>
+                      </div>
+                    </div>
+                    <BulkCheckbox
+                      checked={empSelection.isSelected(emp.id)}
+                      onChange={() => empSelection.toggleOne(emp.id)}
+                      ariaLabel={`Select employee ${emp.full_name}`}
+                    />
+                  </div>
+                  <div className="space-y-1.5 text-[12.5px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500">Designation</span>
+                      <span className="font-medium text-slate-800 truncate">{emp.designation}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500">Department</span>
+                      <span className="text-slate-700 truncate">{emp.department}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500">Phone</span>
+                      <span className="font-mono text-[12px] text-slate-700">{emp.phone || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500">Salary</span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {emp.salary_restricted ? 'Restricted' : formatCurrency(emp.monthly_salary, currency)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-slate-500">Status</span>
+                      <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded border ${getEmploymentStatusClasses(empStatus)}`}>
+                        {empStatus}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pt-2.5 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setProfileEmp(emp)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold text-white bg-[#1B365D] hover:bg-[#142a49] cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    View Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditEmp(emp)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Edit
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {filteredEmployees.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <Pagination
+            page={employeesPager.page}
+            totalPages={employeesPager.totalPages}
+            pageSize={employeesPager.pageSize}
+            totalItems={employeesPager.totalItems}
+            onPageChange={employeesPager.setPage}
+            onPageSizeChange={employeesPager.setPageSize}
+            pageSizeOptions={[12, 24, 48]}
+          />
+        </div>
+      )}
 
       </div>
 
@@ -5441,17 +6234,77 @@ export function EmployeesView({
         open={empOpen}
         onClose={() => setEmpOpen(false)}
         title={editingEmp ? `Edit ${editingEmp.full_name}` : 'Add Employee'}
-        description="Manage employee profile, salary terms, contact info, and active status."
+        description="Manage employee profile picture, personal details, salary terms, and employment status."
         backLabel="Back to Employees"
-        submitLabel="Save Employee"
+        submitLabel={editingEmp ? 'Save Changes' : 'Save Employee'}
         onSubmit={handleSaveEmp}
         maxWidthClass="max-w-3xl"
       >
-        <div className="space-y-3.5">
+        <div className="space-y-4">
+          {/* Photo Picker */}
+          <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
+            <EmployeeAvatar name={form.full_name || editingEmp?.full_name || 'EM'} photoDataUrl={empPhotoPreview} size="xl" />
+            <div className="space-y-1.5">
+              <div className="text-[13px] font-semibold text-slate-900">Profile Picture</div>
+              <p className="text-[12px] text-slate-500">JPG, JPEG, PNG, or WEBP (max 5 MB).</p>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={empPhotoInputRef}
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleEmpPhotoSelect(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => empPhotoInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold rounded-lg bg-[#1B365D] text-white hover:bg-[#142a49] cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  {empPhotoPreview ? 'Change Picture' : 'Upload Picture'}
+                </button>
+                {empPhotoPreview && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmpPhotoPreview('');
+                      setEmpPhotoAction('remove');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-semibold rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="sm:col-span-2">
+            <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Full Name *</label>
               <input required type="text" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">
+                Employee ID {editingEmp ? '*' : '(optional — auto if blank)'}
+              </label>
+              <input
+                type="text"
+                required={Boolean(editingEmp)}
+                value={form.employee_code}
+                onChange={(e) => setForm({ ...form, employee_code: e.target.value })}
+                placeholder="EMP-001"
+                className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Father&apos;s Name</label>
+              <input type="text" value={form.father_name} onChange={(e) => setForm({ ...form, father_name: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">CNIC Number</label>
+              <input type="text" value={form.cnic} onChange={(e) => setForm({ ...form, cnic: e.target.value })} placeholder="XXXXX-XXXXXXX-X" className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Designation *</label>
@@ -5466,6 +6319,14 @@ export function EmployeesView({
               <input type="text" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
             </div>
             <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Email Address</label>
+              <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Date of Birth</label>
+              <input type="date" value={form.date_of_birth} onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+            </div>
+            <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Emergency Contact</label>
               <input type="text" value={form.emergency_contact} onChange={(e) => setForm({ ...form, emergency_contact: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
             </div>
@@ -5477,13 +6338,14 @@ export function EmployeesView({
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Salary Type</label>
               <SearchableSelect
                 value={form.salary_type}
-                onChange={(val) => setForm({ ...form, salary_type: val as 'Monthly' | 'Daily' | 'Contract' })}
+                onChange={(val) => setForm({ ...form, salary_type: val as 'Monthly' | 'Daily' | 'Hourly' | 'Contract' })}
                 ariaLabel="Salary type"
                 placeholder="Select salary type"
                 searchPlaceholder="Search salary type..."
                 options={[
                   { value: 'Monthly', label: 'Monthly' },
                   { value: 'Daily', label: 'Daily' },
+                  { value: 'Hourly', label: 'Hourly' },
                   { value: 'Contract', label: 'Contract' },
                 ]}
               />
@@ -5493,25 +6355,28 @@ export function EmployeesView({
               <input type="date" value={form.joining_date} onChange={(e) => setForm({ ...form, joining_date: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
-              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Status</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Employment Status</label>
               <SearchableSelect
-                value={String(form.is_active)}
-                onChange={(val) => setForm({ ...form, is_active: Number(val) })}
-                ariaLabel="Employee status"
+                value={form.employment_status}
+                onChange={(val) =>
+                  setForm({
+                    ...form,
+                    employment_status: val as EmploymentStatus,
+                    is_active: val === 'Active' || val === 'On Leave' ? 1 : 0,
+                  })
+                }
+                ariaLabel="Employment status"
                 placeholder="Select status"
                 searchPlaceholder="Search status..."
-                options={[
-                  { value: '1', label: 'Active' },
-                  { value: '0', label: 'Inactive' },
-                ]}
+                options={EMPLOYMENT_STATUS_OPTIONS.map((st) => ({ value: st, label: st }))}
               />
             </div>
-            <div className="col-span-2">
-              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Address</label>
+            <div className="sm:col-span-2">
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Home Address</label>
               <input type="text" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
             </div>
-            <div className="col-span-2">
-              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Notes</label>
+            <div className="sm:col-span-2">
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Additional Notes</label>
               <input type="text" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
             </div>
 
@@ -5927,9 +6792,9 @@ export function ReportsView({ dashboard, settings }: { dashboard: DashboardData 
               {dashboard.monthly_overview.map((m) => (
                 <tr key={m.month} className="hover:bg-slate-50">
                   <td className="py-3 px-5 font-medium text-slate-900">{m.month}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{formatCurrency(m.sales, currency)}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{formatCurrency(m.payments, currency)}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-rose-700">{formatCurrency(m.expenses, currency)}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">{formatCurrency(m.sales, currency)}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">{formatCurrency(m.payments, currency)}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-rose-700 whitespace-nowrap">{formatCurrency(m.expenses, currency)}</td>
                   <td className={`py-3 px-5 text-right font-mono tabular-nums font-semibold ${m.profit >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
                     {formatCurrency(m.profit, currency)}
                   </td>

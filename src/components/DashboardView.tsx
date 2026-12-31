@@ -34,9 +34,11 @@ import {
 import { StatusText } from './ui/StatusText';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDisplayDate } from '../lib/erpMath';
+import type { UiThemeMode } from '../lib/uiTheme';
 import type {
   CompanySettings,
   DashboardData,
+  HrDashboardSummary,
   Invoice,
   NavModuleId,
   Payment,
@@ -60,6 +62,7 @@ interface DashboardViewProps {
   loading: boolean;
   settings: Partial<CompanySettings>;
   theme?: 'light' | 'dark';
+  uiMode?: UiThemeMode;
   onNavigate: (module: NavModuleId) => void;
   onQuickAction: (
     action:
@@ -85,12 +88,14 @@ export function DashboardView({
   loading,
   settings,
   theme = 'light',
+  uiMode = 'executive',
   onNavigate,
   onQuickAction,
 }: DashboardViewProps) {
   const currency = settings.currency || 'PKR';
   const dateFormat = settings.date_format || 'DD MMM YYYY';
   const isDark = theme === 'dark';
+  const isCompact = uiMode === 'compact';
 
   const [supp, setSupp] = useState<SupplementaryData>({
     totalPurchases: null,
@@ -99,6 +104,7 @@ export function DashboardView({
     recentInvoices: [],
     recentPayments: [],
   });
+  const [hrDash, setHrDash] = useState<HrDashboardSummary | null>(null);
 
   const restricted = Boolean(data?.financials_restricted);
 
@@ -163,6 +169,20 @@ export function DashboardView({
       active = false;
     };
   }, [data, restricted]);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<HrDashboardSummary>('/api/hr/dashboard')
+      .then((res) => {
+        if (active) setHrDash(res);
+      })
+      .catch(() => {
+        if (active) setHrDash(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [data]);
 
   const gridColor = isDark ? '#1E3257' : '#EEF2F6';
   const tickColor = isDark ? '#94A3B8' : '#64748B';
@@ -352,42 +372,207 @@ export function DashboardView({
     { label: 'View Reports', icon: BarChart3, variant: 'default', onClick: () => onNavigate('reports') },
   ];
 
+  const execSummaryMetrics = [
+    {
+      label: 'Total Sales',
+      value: restricted ? 'Restricted' : formatCurrency(kpis.total_sales, currency),
+      sub: restricted
+        ? 'Permission required'
+        : `This month ${formatCurrency(kpis.current_month_sales, currency, true)}`,
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('invoices')),
+    },
+    {
+      label: 'Collected',
+      value: restricted ? 'Restricted' : formatCurrency(kpis.payments_received, currency),
+      sub: restricted
+        ? 'Permission required'
+        : kpis.total_sales > 0
+          ? `${Math.min(100, Math.round((kpis.payments_received / kpis.total_sales) * 100))}% collection ratio`
+          : 'No invoices yet',
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('payments')),
+    },
+    {
+      label: 'Receivables',
+      value: restricted ? 'Restricted' : formatCurrency(kpis.pending_receivables, currency),
+      sub: restricted ? 'Permission required' : 'Open customer balance',
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('customer-ledger')),
+    },
+    {
+      label: 'Monthly Profit',
+      value: restricted ? 'Restricted' : formatCurrency(kpis.monthly_profit, currency),
+      sub: restricted
+        ? 'Hidden for your role'
+        : kpis.monthly_profit >= 0
+          ? 'Sales minus expenses'
+          : 'Net monthly deficit',
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('reports')),
+    },
+  ];
+
+  const compactTickerCards = [
+    {
+      label: 'Active Job Orders',
+      value: `${kpis.active_job_orders}`,
+      hint: `${kpis.total_customers} customers · ${totalOrdersCount} total`,
+      icon: ClipboardPlus,
+      accent: 'text-[#1D4ED8] dark:text-blue-400',
+      iconBg: 'bg-blue-50 text-[#1D4ED8] dark:bg-blue-500/15 dark:text-blue-400',
+      onClick: () => onNavigate('job-orders'),
+    },
+    {
+      label: 'Total Purchases',
+      value: restricted
+        ? 'Restricted'
+        : supp.totalPurchases === null
+          ? '—'
+          : formatCurrency(supp.totalPurchases, currency),
+      hint: restricted
+        ? 'Permission required'
+        : supp.openPurchasesCount > 0
+          ? `${supp.openPurchasesCount} pending POs`
+          : 'Purchase orders total',
+      icon: ShoppingCart,
+      accent: 'text-[#172554] dark:text-blue-300',
+      iconBg: 'bg-blue-50 text-[#172554] dark:bg-blue-500/15 dark:text-blue-300',
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('purchases')),
+    },
+    {
+      label: 'Supplier Payables',
+      value: restricted
+        ? 'Restricted'
+        : supp.totalPayables === null
+          ? '—'
+          : formatCurrency(supp.totalPayables, currency),
+      hint: restricted ? 'Permission required' : 'Pending supplier balance',
+      icon: Truck,
+      accent:
+        restricted
+          ? 'text-slate-400'
+          : (supp.totalPayables ?? 0) > 0
+            ? 'text-rose-700 dark:text-rose-400'
+            : 'text-emerald-700 dark:text-emerald-400',
+      iconBg:
+        restricted
+          ? 'bg-slate-100 text-slate-400'
+          : (supp.totalPayables ?? 0) > 0
+            ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-400'
+            : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400',
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('suppliers')),
+    },
+    {
+      label: 'Total Expenses',
+      value: restricted ? 'Restricted' : formatCurrency(kpis.total_expenses, currency),
+      hint: restricted
+        ? 'Permission required'
+        : `Month ${formatCurrency(kpis.current_month_expenses, currency, true)}`,
+      icon: FilePlus2,
+      accent: restricted ? 'text-slate-400' : 'text-rose-700 dark:text-rose-400',
+      iconBg: restricted
+        ? 'bg-slate-100 text-slate-400'
+        : 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-400',
+      onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('expenses')),
+    },
+    {
+      label: 'Team Attendance',
+      value: hrDash ? `${hrDash.present_employees}/${hrDash.total_employees}` : '—',
+      hint: hrDash
+        ? `${hrDash.late_employees} late · ${hrDash.absent_employees} absent`
+        : 'Today attendance summary',
+      icon: Users,
+      accent: 'text-emerald-700 dark:text-emerald-400',
+      iconBg: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400',
+      onClick: () => onNavigate('attendance'),
+    },
+  ];
+
+  // Keep reference to kpiCards cleanly unused-free (summary & ticker supersede it)
+  void kpiCards;
+
   return (
-    <div className="space-y-5 sm:space-y-6 max-w-[1480px] mx-auto">
-      {/* Executive Header & Quick Actions */}
-      <section className="bg-white dark:bg-[#111C33] border border-slate-200/90 dark:border-[#223559] rounded-xl p-5 sm:p-6 shadow-[0_1px_3px_rgba(23,37,84,0.04)]">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="text-[21px] sm:text-[24px] font-bold text-[#1E293B] dark:text-slate-100 tracking-[-0.02em] leading-tight">
-              Business Overview
-            </h2>
-            <p className="text-[13px] sm:text-[13.5px] text-slate-500 dark:text-slate-400 mt-1">
-              Live figures calculated from active SQLite ledger, job order, invoice, purchase, and expense records.
-            </p>
+    <div className={`${isCompact ? 'space-y-3.5' : 'space-y-5'} max-w-[1560px] mx-auto`}>
+      {/* Combined Master Hero: Dark Navy Executive Summary Banner (Light Studio) + Quick Actions */}
+      <section
+        className={`rounded-2xl overflow-hidden shadow-[0_6px_22px_rgba(15,26,60,0.12)] ${
+          uiMode === 'compact' ? 'bg-[#0F1A3C]' : 'bg-[#172554]'
+        } text-white`}
+      >
+        <div className={`${isCompact ? 'px-4 py-3.5' : 'px-5 sm:px-6 pt-5 pb-4'}`}>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className={`${isCompact ? 'text-[18px]' : 'text-[21px] sm:text-[23px]'} font-bold text-white tracking-[-0.02em] leading-tight`}>
+                Executive Summary
+              </h2>
+              <p className="text-[12.5px] text-blue-200/85 mt-0.5">
+                {settings.company_name || 'US PRINTINGS'} · Live commercial ledger, production floor, payroll &amp; cash flow ({currency})
+              </p>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap erp-scroll shrink-0">
+              {quickActions.slice(0, 4).map((qa) => {
+                const Icon = qa.icon;
+                const btnClass =
+                  qa.variant === 'primary'
+                    ? 'bg-[#1D4ED8] hover:bg-[#3B82F6] text-white shadow-sm'
+                    : 'bg-white/10 hover:bg-white/18 text-white border border-white/15';
+                return (
+                  <button
+                    key={qa.label}
+                    type="button"
+                    onClick={qa.onClick}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold rounded-lg transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${btnClass}`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    {qa.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="text-[12px] font-mono font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#162440] border border-slate-200/90 dark:border-[#2E4673] rounded-lg px-3.5 py-1.5 whitespace-nowrap shrink-0 self-start lg:self-auto">
-            {settings.company_name || 'US PRINTINGS'} · {currency}
+
+          <div
+            className={`grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5 ${
+              isCompact ? 'mt-3 pt-3' : 'mt-4 pt-4'
+            } border-t border-white/12`}
+          >
+            {execSummaryMetrics.map((m) => (
+              <button
+                key={m.label}
+                type="button"
+                onClick={m.onClick}
+                className="text-left group cursor-pointer rounded-lg px-2 py-1 -mx-2 hover:bg-white/[0.06] transition-colors"
+              >
+                <div className="text-[11.5px] font-medium text-blue-200/80 whitespace-nowrap">
+                  {m.label}
+                </div>
+                <div
+                  className={`${
+                    isCompact ? 'text-[19px] sm:text-[21px]' : 'text-[22px] sm:text-[26px]'
+                  } font-bold text-white tabular-nums tracking-[-0.02em] leading-tight mt-0.5 whitespace-nowrap truncate`}
+                >
+                  {m.value}
+                </div>
+                <div className="text-[11px] text-blue-200/65 mt-0.5 truncate">
+                  {m.sub}
+                </div>
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Quick Actions Bar */}
-        <div className="mt-4 pt-4 border-t border-slate-100 dark:border-[#1C2E52] flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap erp-scroll">
-          {quickActions.map((qa) => {
+        {/* Secondary Quick Actions Strip */}
+        <div className="px-4 sm:px-6 py-2 bg-[#111D44] border-t border-white/10 flex items-center gap-2 overflow-x-auto erp-scroll">
+          <span className="text-[11px] font-medium text-blue-200/70 whitespace-nowrap shrink-0 mr-1">
+            More actions
+          </span>
+          {quickActions.slice(4).map((qa) => {
             const Icon = qa.icon;
-            const btnClass =
-              qa.variant === 'primary'
-                ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white shadow-[0_1px_2px_rgba(29,78,216,0.28)]'
-                : qa.variant === 'teal'
-                  ? 'bg-[#172554] hover:bg-[#1E3A8A] text-white shadow-[0_1px_2px_rgba(23,37,84,0.24)]'
-                  : 'bg-slate-50 dark:bg-[#162440] hover:bg-slate-100 hover:border-slate-300 dark:hover:bg-[#1B2D4E] text-[#1E293B] dark:text-slate-200 border border-slate-200 dark:border-[#2E4673]';
             return (
               <button
                 key={qa.label}
                 type="button"
                 onClick={qa.onClick}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-semibold rounded-lg transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 ${btnClass}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium rounded-md text-blue-100/90 hover:text-white hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <Icon className="w-3.5 h-3.5 shrink-0 text-blue-300" />
                 {qa.label}
               </button>
             );
@@ -395,34 +580,40 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* 8-Card KPI Grid */}
+      {/* 5-Card Tight Operational KPI Ticker Strip (Compact Command) */}
       <section
-        aria-label="Key business metrics"
-        className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4"
+        aria-label="Operational metrics"
+        className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 ${isCompact ? 'gap-2.5' : 'gap-3.5'}`}
       >
-        {kpiCards.map((card) => {
+        {compactTickerCards.map((card) => {
           const Icon = card.icon;
           return (
             <button
               key={card.label}
               type="button"
               onClick={card.onClick}
-              className="text-left bg-white dark:bg-[#111C33] border border-slate-200/90 dark:border-[#223559] hover:border-[#1D4ED8]/45 dark:hover:border-blue-400/50 shadow-[0_1px_2px_rgba(23,37,84,0.03)] hover:shadow-[0_6px_18px_rgba(23,37,84,0.07)] rounded-xl p-4 sm:p-5 transition-all duration-150 cursor-pointer group flex flex-col justify-between focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25"
+              className={`text-left bg-white dark:bg-[#111C33] border border-slate-200/90 dark:border-[#223559] hover:border-[#1D4ED8]/45 dark:hover:border-blue-400/50 rounded-xl ${
+                isCompact ? 'p-3' : 'p-4'
+              } transition-all duration-150 cursor-pointer group flex flex-col justify-between shadow-[0_1px_2px_rgba(23,37,84,0.03)] hover:shadow-[0_6px_16px_rgba(23,37,84,0.07)]`}
             >
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-slate-500 dark:text-slate-400 group-hover:text-[#1E293B] dark:group-hover:text-slate-200 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#172554] dark:group-hover:text-slate-200 truncate">
                   {card.label}
                 </span>
-                <span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105 ${card.iconBg}`}>
-                  <Icon className="w-[18px] h-[18px]" />
+                <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${card.iconBg}`}>
+                  <Icon className="w-3.5 h-3.5" />
                 </span>
               </div>
-              <div className={`text-[22px] sm:text-[24px] font-bold tracking-[-0.02em] mt-3 tabular-nums font-mono leading-none ${card.accent}`}>
+              <div
+                className={`${
+                  isCompact ? 'text-[18px] mt-1.5' : 'text-[21px] mt-2.5'
+                } font-bold tracking-[-0.02em] tabular-nums leading-none whitespace-nowrap truncate ${card.accent}`}
+              >
                 {card.value}
               </div>
-              <div className="text-[12px] text-slate-500 dark:text-slate-400 mt-2.5 pt-2 border-t border-slate-100/90 dark:border-[#1C2E52] flex items-center justify-between gap-2">
+              <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-2 pt-1.5 border-t border-slate-100 dark:border-[#1C2E52] flex items-center justify-between gap-2">
                 <span className="truncate">{card.hint}</span>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-[#1D4ED8] dark:group-hover:text-blue-400 group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
+                <ArrowRight className="w-3 h-3 text-slate-300 dark:text-slate-600 group-hover:text-[#1D4ED8] group-hover:translate-x-0.5 transition-all shrink-0" />
               </div>
             </button>
           );
@@ -1004,6 +1195,91 @@ export function DashboardView({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {hrDash && (
+        <section className="bg-white dark:bg-[#111C33] border border-slate-200 dark:border-[#223559] rounded-xl p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[15.5px] font-bold text-[#1E293B] dark:text-slate-100 flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#1D4ED8]" />
+                HR, Attendance &amp; Payroll Overview
+              </h3>
+              <p className="text-[12.5px] text-slate-500 dark:text-slate-400">
+                Live attendance snapshot ({hrDash.date}) and {hrDash.month} payroll totals
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('attendance')}
+                className="text-[12.5px] font-medium px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#2E4673] hover:bg-slate-50 dark:hover:bg-[#162440] text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Open Attendance
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('salaries')}
+                className="text-[12.5px] font-medium px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white cursor-pointer"
+              >
+                Open Payroll
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0D172B] border border-slate-200/80 dark:border-[#223559]">
+              <div className="text-[11.5px] text-slate-500 dark:text-slate-400">Total Employees</div>
+              <div className="text-[18px] font-bold font-mono text-slate-900 dark:text-white mt-0.5">{hrDash.total_employees}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60">
+              <div className="text-[11.5px] text-emerald-700 dark:text-emerald-400">Present Today</div>
+              <div className="text-[18px] font-bold font-mono text-emerald-900 dark:text-emerald-300 mt-0.5">{hrDash.present_employees}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/60">
+              <div className="text-[11.5px] text-rose-700 dark:text-rose-400">Absent Today</div>
+              <div className="text-[18px] font-bold font-mono text-rose-900 dark:text-rose-300 mt-0.5">{hrDash.absent_employees}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60">
+              <div className="text-[11.5px] text-amber-700 dark:text-amber-400">Late Today</div>
+              <div className="text-[18px] font-bold font-mono text-amber-900 dark:text-amber-300 mt-0.5">{hrDash.late_employees}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60">
+              <div className="text-[11.5px] text-blue-700 dark:text-blue-400">On Leave Today</div>
+              <div className="text-[18px] font-bold font-mono text-blue-900 dark:text-blue-300 mt-0.5">{hrDash.employees_on_leave}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0D172B] border border-slate-200/80 dark:border-[#223559]">
+              <div className="text-[11.5px] text-slate-500 dark:text-slate-400">Monthly Payroll</div>
+              <div className="text-[16px] font-bold font-mono text-[#172554] dark:text-blue-300 mt-0.5">
+                {formatCurrency(hrDash.monthly_payroll, currency)}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/60">
+              <div className="text-[11.5px] text-indigo-700 dark:text-indigo-400">Total Overtime</div>
+              <div className="text-[16px] font-bold font-mono text-indigo-900 dark:text-indigo-300 mt-0.5">
+                {formatCurrency(hrDash.total_overtime_amount, currency)}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/60">
+              <div className="text-[11.5px] text-rose-700 dark:text-rose-400">Total Deductions</div>
+              <div className="text-[16px] font-bold font-mono text-rose-900 dark:text-rose-300 mt-0.5">
+                {formatCurrency(hrDash.total_deductions, currency)}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60">
+              <div className="text-[11.5px] text-amber-700 dark:text-amber-400">Pending Salary Approvals</div>
+              <div className="text-[18px] font-bold font-mono text-amber-900 dark:text-amber-300 mt-0.5">
+                {hrDash.pending_salary_approvals}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0D172B] border border-slate-200/80 dark:border-[#223559]">
+              <div className="text-[11.5px] text-slate-500 dark:text-slate-400">Pending Leaves / OT</div>
+              <div className="text-[18px] font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                {hrDash.pending_leaves} / {hrDash.pending_overtime}
+              </div>
             </div>
           </div>
         </section>

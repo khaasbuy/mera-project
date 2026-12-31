@@ -13,11 +13,17 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <script>
       try {
         if (localStorage.getItem('usprintings_theme') === 'dark') {
           document.documentElement.classList.add('dark');
+        }
+        var uiMode = localStorage.getItem('usprintings_ui_mode');
+        if (uiMode === 'executive' || uiMode === 'light' || uiMode === 'compact') {
+          document.documentElement.setAttribute('data-ui-mode', uiMode);
+        } else {
+          document.documentElement.setAttribute('data-ui-mode', 'executive');
         }
       } catch (e) {}
     </script>

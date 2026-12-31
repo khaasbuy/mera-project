@@ -1017,6 +1017,160 @@ function migrateSchema(db: SQLiteDatabase): void {
     ON salary_payments(employee_id, month_label);
   `);
 
+  // --- Extended Employee Policy Overrides (NULL = inherit global default) ---
+  addColumnIfMissing(db, 'employees', 'custom_policy_enabled', `INTEGER NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'employees', 'weekly_holidays', `TEXT`);
+  addColumnIfMissing(db, 'employees', 'working_days_per_month', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'late_deduction_mode', `TEXT`);
+  addColumnIfMissing(db, 'employees', 'late_rate_per_minute', `REAL`);
+  addColumnIfMissing(db, 'employees', 'late_rate_per_hour', `REAL`);
+  addColumnIfMissing(db, 'employees', 'repeated_late_count', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'repeated_late_penalty_days', `REAL`);
+  addColumnIfMissing(db, 'employees', 'overtime_normal_multiplier', `REAL`);
+  addColumnIfMissing(db, 'employees', 'overtime_holiday_multiplier', `REAL`);
+  addColumnIfMissing(db, 'employees', 'overtime_normal_rate', `REAL`);
+  addColumnIfMissing(db, 'employees', 'overtime_holiday_rate', `REAL`);
+  addColumnIfMissing(db, 'employees', 'casual_leave_quota', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'sick_leave_quota', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'annual_leave_quota', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'half_day_deduction_factor', `REAL`);
+  addColumnIfMissing(db, 'employees', 'default_bonus', `REAL`);
+  addColumnIfMissing(db, 'employees', 'default_other_deduction', `REAL`);
+  addColumnIfMissing(db, 'employees', 'linked_user_id', `INTEGER`);
+
+  // --- Employee Profile Management Columns & Secure Photo/Document Storage ---
+  addColumnIfMissing(db, 'employees', 'father_name', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'employees', 'email', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'employees', 'cnic', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'employees', 'date_of_birth', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'employees', 'employment_status', `TEXT NOT NULL DEFAULT 'Active'`);
+  addColumnIfMissing(db, 'employees', 'photo_blob', `BLOB`);
+  addColumnIfMissing(db, 'employees', 'photo_mime', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'employees', 'photo_updated_at', `TEXT`);
+  db.exec(`
+    UPDATE employees
+    SET employment_status = 'Inactive'
+    WHERE is_active = 0 AND (employment_status IS NULL OR employment_status = '' OR employment_status = 'Active');
+  `);
+
+  // --- Extended Salary Payroll Approval, Locking & Immutable Policy Snapshot ---
+  addColumnIfMissing(db, 'salary_payments', 'approval_status', `TEXT NOT NULL DEFAULT 'Draft'`);
+  addColumnIfMissing(db, 'salary_payments', 'is_locked', `INTEGER NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'approved_by', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'salary_payments', 'approved_at', `TEXT`);
+  addColumnIfMissing(db, 'salary_payments', 'finalized_by', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'salary_payments', 'finalized_at', `TEXT`);
+  addColumnIfMissing(db, 'salary_payments', 'locked_by', `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, 'salary_payments', 'locked_at', `TEXT`);
+  addColumnIfMissing(db, 'salary_payments', 'normal_ot_hours', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'normal_ot_rate', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'normal_ot_amount', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'holiday_ot_hours', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'holiday_ot_rate', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'holiday_ot_amount', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'late_days', `INTEGER NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'late_deduction_mode', `TEXT NOT NULL DEFAULT 'per_minute'`);
+  addColumnIfMissing(db, 'salary_payments', 'policy_snapshot_json', `TEXT NOT NULL DEFAULT '{}'`);
+
+  // --- Leave Requests, Overtime Records & Advance Salary Tables ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS leave_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      leave_category TEXT NOT NULL CHECK(leave_category IN ('Paid', 'Unpaid', 'Casual', 'Sick', 'Annual', 'Half-Day')),
+      pay_type TEXT NOT NULL CHECK(pay_type IN ('Paid', 'Unpaid')),
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      total_days REAL NOT NULL DEFAULT 1,
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending', 'Approved', 'Rejected')),
+      approved_by TEXT NOT NULL DEFAULT '',
+      approved_at TEXT,
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_emp ON leave_requests(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_status ON leave_requests(status);
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_dates ON leave_requests(start_date, end_date);
+
+    CREATE TABLE IF NOT EXISTS overtime_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      ot_date TEXT NOT NULL,
+      day_type TEXT NOT NULL DEFAULT 'Normal' CHECK(day_type IN ('Normal', 'Holiday')),
+      ot_hours REAL NOT NULL DEFAULT 0,
+      ot_rate REAL NOT NULL DEFAULT 0,
+      ot_amount REAL NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'Manual' CHECK(source IN ('Attendance', 'Manual')),
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending', 'Approved', 'Rejected')),
+      notes TEXT NOT NULL DEFAULT '',
+      approved_by TEXT NOT NULL DEFAULT '',
+      approved_at TEXT,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(employee_id, ot_date, source),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_overtime_records_emp ON overtime_records(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_overtime_records_date ON overtime_records(ot_date);
+    CREATE INDEX IF NOT EXISTS idx_overtime_records_status ON overtime_records(status);
+
+    CREATE TABLE IF NOT EXISTS employee_advances (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      advance_date TEXT NOT NULL,
+      month_key TEXT NOT NULL DEFAULT '',
+      amount REAL NOT NULL,
+      deducted_in_salary_id INTEGER,
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      status TEXT NOT NULL DEFAULT 'Approved' CHECK(status IN ('Pending', 'Approved', 'Deducted', 'Cancelled')),
+      reason TEXT NOT NULL DEFAULT '',
+      approved_by TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
+      FOREIGN KEY (deducted_in_salary_id) REFERENCES salary_payments(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_advances_emp ON employee_advances(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_advances_month ON employee_advances(month_key);
+    CREATE INDEX IF NOT EXISTS idx_employees_linked_user ON employees(linked_user_id);
+
+    CREATE TABLE IF NOT EXISTS employee_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      doc_type TEXT NOT NULL CHECK(doc_type IN ('CNIC', 'Photo', 'Appointment Letter', 'Other')),
+      title TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      file_blob BLOB NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      uploaded_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_documents_emp ON employee_documents(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_documents_type ON employee_documents(doc_type);
+
+    CREATE TABLE IF NOT EXISTS employee_profile_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      reason TEXT NOT NULL DEFAULT '',
+      edited_by TEXT NOT NULL DEFAULT 'system',
+      edited_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_profile_logs_emp ON employee_profile_logs(employee_id);
+  `);
+
   // Seed central Units Master Data once when empty (also preserves any custom historical units on first upgrade)
   const unitsCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM units`).get() as { c: number } | undefined)?.c ?? 0);
   if (unitsCount === 0) {

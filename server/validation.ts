@@ -261,18 +261,27 @@ export const paymentMethodSchema = z.object({
   name: z.string().trim().min(2, 'Method name is required').max(60),
 });
 
+export const EMPLOYMENT_STATUS_ENUM = z.enum(['Active', 'Inactive', 'On Leave', 'Resigned', 'Terminated']);
+export const EMPLOYEE_DOC_TYPE_ENUM = z.enum(['CNIC', 'Photo', 'Appointment Letter', 'Other']);
+
 export const employeeSchema = z.object({
+  employee_code: z.string().trim().min(2, 'Employee ID must be at least 2 characters').max(40).regex(/^[A-Za-z0-9._-]+$/, 'Employee ID may only contain letters, numbers, dashes, dots, and underscores').optional(),
   full_name: z.string().trim().min(2).max(120),
+  father_name: z.string().trim().max(120).optional().default(''),
   designation: z.string().trim().min(2).max(80),
   department: z.string().trim().min(2).max(80).default('Production'),
   phone: z.string().trim().max(30).default(''),
+  email: z.string().trim().email('Enter a valid email address').max(120).or(z.literal('')).optional().default(''),
+  cnic: z.string().trim().max(30).optional().default(''),
+  date_of_birth: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').or(z.literal('')).optional().default(''),
   address: z.string().trim().max(300).default(''),
   monthly_salary: z.coerce.number().finite().min(0).max(50_000_000),
-  salary_type: z.enum(['Monthly', 'Daily', 'Contract']).default('Monthly'),
+  salary_type: z.enum(['Monthly', 'Daily', 'Hourly', 'Contract']).default('Monthly'),
   emergency_contact: z.string().trim().max(60).default(''),
-  notes: z.string().trim().max(600).default(''),
+  notes: z.string().trim().max(1000).default(''),
   joining_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   is_active: z.coerce.number().int().min(0).max(1).default(1),
+  employment_status: EMPLOYMENT_STATUS_ENUM.optional(),
   custom_schedule_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
   shift_start_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use valid time format').or(z.literal('')).optional().default(''),
   shift_end_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use valid time format').or(z.literal('')).optional().default(''),
@@ -288,24 +297,156 @@ export const employeeSchema = z.object({
     (v) => (v === '' || v === null || v === undefined ? null : v),
     z.coerce.number().finite().min(1).max(24).nullable()
   ).optional(),
+  linked_user_id: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined || Number(v) === 0 ? null : v),
+    z.coerce.number().int().positive().nullable()
+  ).optional(),
+  edit_reason: z.string().trim().max(300).optional().default(''),
 });
+
+export const employeeProfileUpdateSchema = z.object({
+  employee_code: z.string().trim().min(2, 'Employee ID must be at least 2 characters').max(40).regex(/^[A-Za-z0-9._-]+$/, 'Employee ID may only contain letters, numbers, dashes, dots, and underscores').optional(),
+  full_name: z.string().trim().min(2, 'Full name is required').max(120),
+  father_name: z.string().trim().max(120).default(''),
+  phone: z.string().trim().max(30).default(''),
+  email: z.string().trim().email('Enter a valid email address').max(120).or(z.literal('')).default(''),
+  address: z.string().trim().max(300).default(''),
+  cnic: z.string().trim().max(30).default(''),
+  date_of_birth: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').or(z.literal('')).default(''),
+  joining_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Joining date must be YYYY-MM-DD'),
+  designation: z.string().trim().min(2, 'Designation is required').max(80),
+  department: z.string().trim().min(2, 'Department is required').max(80),
+  monthly_salary: z.coerce.number().finite().min(0).max(50_000_000),
+  salary_type: z.enum(['Monthly', 'Daily', 'Hourly', 'Contract']).optional(),
+  employment_status: EMPLOYMENT_STATUS_ENUM.default('Active'),
+  emergency_contact: z.string().trim().max(100).default(''),
+  notes: z.string().trim().max(1000).default(''),
+  edit_reason: z.string().trim().max(300).optional().default(''),
+});
+
+export const employeePhotoUploadSchema = z.object({
+  data_url: z.string().min(20, 'Image data is required').max(8_000_000, 'Image payload is too large'),
+  reason: z.string().trim().max(300).optional().default(''),
+});
+
+export const employeeDocumentUploadSchema = z.object({
+  doc_type: EMPLOYEE_DOC_TYPE_ENUM,
+  title: z.string().trim().min(2, 'Document title is required').max(140),
+  file_name: z.string().trim().min(1, 'File name is required').max(200),
+  data_url: z.string().min(20, 'Document file is required').max(15_000_000, 'Document payload is too large'),
+  notes: z.string().trim().max(500).optional().default(''),
+});
+
+export const employeeDocumentUpdateSchema = z.object({
+  doc_type: EMPLOYEE_DOC_TYPE_ENUM.optional(),
+  title: z.string().trim().min(2, 'Document title is required').max(140).optional(),
+  file_name: z.string().trim().min(1).max(200).optional(),
+  data_url: z.string().min(20).max(15_000_000).optional(),
+  notes: z.string().trim().max(500).optional(),
+});
+
+const optNullableNum = (min: number, max: number, isInt = false) =>
+  z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    (isInt
+      ? z.coerce.number().int().min(min).max(max)
+      : z.coerce.number().finite().min(min).max(max)
+    ).nullable()
+  ).optional().default(null);
 
 export const employeeScheduleSchema = z.object({
   custom_schedule_enabled: z.coerce.number().int().min(0).max(1).default(0),
   shift_start_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use valid time format').or(z.literal('')).default(''),
   shift_end_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use valid time format').or(z.literal('')).default(''),
-  break_duration_minutes: z.preprocess(
+  break_duration_minutes: optNullableNum(0, 480, true),
+  grace_period_minutes: optNullableNum(0, 240, true),
+  standard_working_hours: optNullableNum(1, 24, false),
+});
+
+export const employeePolicySettingsSchema = z.object({
+  monthly_salary: z.coerce.number().finite().min(0).max(50_000_000).optional(),
+  salary_type: z.enum(['Monthly', 'Daily', 'Hourly', 'Contract']).optional(),
+  linked_user_id: optNullableNum(1, 1_000_000_000, true),
+  custom_schedule_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
+  shift_start_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use valid time format').or(z.literal('')).optional().default(''),
+  shift_end_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use valid time format').or(z.literal('')).optional().default(''),
+  break_duration_minutes: optNullableNum(0, 480, true),
+  grace_period_minutes: optNullableNum(0, 240, true),
+  standard_working_hours: optNullableNum(1, 24, false),
+  custom_policy_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
+  weekly_holidays: z.string().trim().max(100).nullable().optional().default(null),
+  working_days_per_month: optNullableNum(1, 31, true),
+  late_deduction_mode: z.enum(['per_minute', 'per_hour', 'repeated_late', 'none']).nullable().optional().default(null),
+  late_rate_per_minute: optNullableNum(0, 100_000, false),
+  late_rate_per_hour: optNullableNum(0, 1_000_000, false),
+  repeated_late_count: optNullableNum(1, 31, true),
+  repeated_late_penalty_days: optNullableNum(0, 10, false),
+  overtime_normal_multiplier: optNullableNum(0, 10, false),
+  overtime_holiday_multiplier: optNullableNum(0, 10, false),
+  overtime_normal_rate: optNullableNum(0, 1_000_000, false),
+  overtime_holiday_rate: optNullableNum(0, 1_000_000, false),
+  casual_leave_quota: optNullableNum(0, 365, true),
+  sick_leave_quota: optNullableNum(0, 365, true),
+  annual_leave_quota: optNullableNum(0, 365, true),
+  half_day_deduction_factor: optNullableNum(0, 1, false),
+  default_bonus: optNullableNum(0, 10_000_000, false),
+  default_other_deduction: optNullableNum(0, 10_000_000, false),
+  reason: z.string().trim().max(300).optional().default(''),
+});
+
+export const leaveRequestCreateSchema = z.object({
+  employee_id: z.coerce.number().int().positive('Please select an employee'),
+  leave_category: z.enum(['Paid', 'Unpaid', 'Casual', 'Sick', 'Annual', 'Half-Day']),
+  start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Start date must be YYYY-MM-DD'),
+  end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'End date must be YYYY-MM-DD'),
+  total_days: z.coerce.number().finite().positive('Total days must be positive').max(365).optional(),
+  reason: z.string().trim().max(500).default(''),
+  status: z.enum(['Pending', 'Approved', 'Rejected']).optional(),
+});
+
+export const leaveRequestActionSchema = z.object({
+  status: z.enum(['Approved', 'Rejected']),
+  rejection_reason: z.string().trim().max(400).optional().default(''),
+});
+
+export const overtimeRecordSchema = z.object({
+  employee_id: z.coerce.number().int().positive('Please select an employee'),
+  ot_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
+  day_type: z.enum(['Normal', 'Holiday']).default('Normal'),
+  ot_hours: z.coerce.number().finite().min(0, 'Hours cannot be negative').max(24),
+  ot_rate: z.preprocess(
     (v) => (v === '' || v === null || v === undefined ? null : v),
-    z.coerce.number().int().min(0).max(480).nullable()
-  ).optional().default(null),
-  grace_period_minutes: z.preprocess(
-    (v) => (v === '' || v === null || v === undefined ? null : v),
-    z.coerce.number().int().min(0).max(240).nullable()
-  ).optional().default(null),
-  standard_working_hours: z.preprocess(
-    (v) => (v === '' || v === null || v === undefined ? null : v),
-    z.coerce.number().finite().min(1).max(24).nullable()
-  ).optional().default(null),
+    z.coerce.number().finite().min(0).max(1_000_000).nullable()
+  ).optional(),
+  status: z.enum(['Pending', 'Approved', 'Rejected']).optional(),
+  notes: z.string().trim().max(400).default(''),
+});
+
+export const overtimeActionSchema = z.object({
+  status: z.enum(['Approved', 'Rejected']),
+  notes: z.string().trim().max(400).optional().default(''),
+});
+
+export const employeeAdvanceSchema = z.object({
+  employee_id: z.coerce.number().int().positive('Please select an employee'),
+  advance_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
+  month_key: z.string().trim().regex(/^\d{4}-\d{2}$/).or(z.literal('')).optional().default(''),
+  amount: z.coerce.number().finite().positive('Advance amount must be positive').max(50_000_000),
+  payment_method: z.string().trim().max(60).default('Cash'),
+  status: z.enum(['Pending', 'Approved', 'Deducted', 'Cancelled']).optional().default('Approved'),
+  reason: z.string().trim().max(400).default(''),
+});
+
+export const salaryWorkflowActionSchema = z.object({
+  reason: z.string().trim().max(300).optional().default(''),
+});
+
+export const bulkPayrollGenerateSchema = z.object({
+  month_key: z.string().regex(/^\d{4}-\d{2}$/, 'Month must be YYYY-MM'),
+  employee_ids: z.array(z.coerce.number().int().positive()).optional(),
+  payment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  payment_method: z.string().trim().max(60).optional().default('Bank Transfer'),
+  auto_mark_unpaid: z.boolean().optional().default(true),
 });
 
 export const supplierSchema = z.object({
@@ -442,6 +583,14 @@ export const attendanceEntrySchema = z.object({
   notes: z.string().trim().max(400).default(''),
   edit_reason: z.string().trim().max(300).optional().default(''),
   manual_edit: z.boolean().optional().default(false),
+  override_late_minutes: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional(),
+  override_overtime_minutes: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional(),
 });
 
 export const attendanceUpdateSchema = z.object({
@@ -452,6 +601,14 @@ export const attendanceUpdateSchema = z.object({
   notes: z.string().trim().max(400).default(''),
   edit_reason: z.string().trim().max(300).optional().default(''),
   manual_edit: z.boolean().optional().default(true),
+  override_late_minutes: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional(),
+  override_overtime_minutes: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional(),
 });
 
 export const attendanceCheckInSchema = z.object({
@@ -489,7 +646,7 @@ export const salaryPaymentSchema = z.object({
   employee_id: z.coerce.number().int().positive(),
   month_label: z.string().trim().min(3).max(40),
   month_key: z.string().trim().regex(/^\d{4}-\d{2}$/).or(z.literal('')).optional().default(''),
-  salary_type: z.enum(['Monthly', 'Daily', 'Contract']).optional(),
+  salary_type: z.enum(['Monthly', 'Daily', 'Hourly', 'Contract']).optional(),
   working_days: z.coerce.number().int().min(1).max(31).optional(),
   base_salary: z.coerce.number().finite().min(0),
   present_days: z.coerce.number().finite().min(0).max(31).optional(),
@@ -498,7 +655,9 @@ export const salaryPaymentSchema = z.object({
   paid_leave_days: z.coerce.number().finite().min(0).max(31).optional(),
   unpaid_leave_days: z.coerce.number().finite().min(0).max(31).optional(),
   holiday_days: z.coerce.number().finite().min(0).max(31).optional(),
+  late_days: z.coerce.number().int().min(0).max(31).optional(),
   late_minutes: z.coerce.number().finite().min(0).max(50_000).optional(),
+  late_deduction_mode: z.enum(['per_minute', 'per_hour', 'repeated_late', 'none']).optional(),
   late_deduction_rate: z.coerce.number().finite().min(0).max(100_000).optional(),
   late_deduction: z.coerce.number().finite().min(0).max(10_000_000).optional(),
   late_deduction_manual: z.boolean().optional(),
@@ -506,6 +665,12 @@ export const salaryPaymentSchema = z.object({
   ot_rate: z.coerce.number().finite().min(0).max(100_000).optional(),
   ot_amount: z.coerce.number().finite().min(0).max(10_000_000).optional(),
   ot_manual: z.boolean().optional(),
+  normal_ot_hours: z.coerce.number().finite().min(0).max(1_000).optional(),
+  normal_ot_rate: z.coerce.number().finite().min(0).max(100_000).optional(),
+  normal_ot_amount: z.coerce.number().finite().min(0).max(10_000_000).optional(),
+  holiday_ot_hours: z.coerce.number().finite().min(0).max(1_000).optional(),
+  holiday_ot_rate: z.coerce.number().finite().min(0).max(100_000).optional(),
+  holiday_ot_amount: z.coerce.number().finite().min(0).max(10_000_000).optional(),
   leave_deduction: z.coerce.number().finite().min(0).max(10_000_000).optional(),
   leave_deduction_manual: z.boolean().optional(),
   other_allowances: z.coerce.number().finite().min(0).max(10_000_000).optional().default(0),

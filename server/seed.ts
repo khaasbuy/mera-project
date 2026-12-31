@@ -11,7 +11,11 @@ export const DEFAULT_PERMISSIONS = [
   { code: 'expenses.manage', module: 'Expenses', label: 'Record expenses, suppliers & purchases' },
   { code: 'employees.manage', module: 'HR & Payroll', label: 'Manage employees and HR records' },
   { code: 'attendance.manage', module: 'HR & Payroll', label: 'Mark, edit, and report employee attendance' },
+  { code: 'leaves.manage', module: 'HR & Payroll', label: 'Manage, approve, and reject employee leaves' },
+  { code: 'overtime.manage', module: 'HR & Payroll', label: 'Manage, approve, and edit employee overtime' },
   { code: 'salaries.view', module: 'HR & Payroll', label: 'View & process employee salaries' },
+  { code: 'salaries.edit', module: 'HR & Payroll', label: 'Edit employee salaries, deductions, and adjustments' },
+  { code: 'salaries.approve', module: 'HR & Payroll', label: 'Approve, finalize, lock, and unlock monthly payroll' },
   { code: 'reports.view', module: 'Reports', label: 'View and export financial reports' },
   { code: 'settings.manage', module: 'Settings', label: 'Configure company settings & master data' },
   { code: 'backups.manage', module: 'Backup & Restore', label: 'Create and download database backups' },
@@ -51,6 +55,38 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   attendance_break_minutes: '0',
   attendance_grace_minutes: '15',
   attendance_standard_hours: '8',
+  // Extended Employee & Payroll Global Defaults
+  salary_default_type: 'Monthly',
+  salary_working_days: '26',
+  attendance_weekly_holidays: 'Sunday',
+  late_deduction_enabled: '1',
+  late_deduction_mode: 'per_minute',
+  late_rate_per_minute: '0',
+  late_rate_per_hour: '0',
+  repeated_late_count: '3',
+  repeated_late_penalty_days: '0.5',
+  overtime_enabled: '1',
+  overtime_normal_multiplier: '2',
+  overtime_holiday_multiplier: '2',
+  overtime_normal_rate_override: '0',
+  overtime_holiday_rate_override: '0',
+  overtime_require_approval: '1',
+  leave_casual_annual_quota: '10',
+  leave_sick_annual_quota: '8',
+  leave_annual_quota: '14',
+  leave_paid_deducts_salary: '0',
+  leave_unpaid_deducts_daily: '1',
+  half_day_deduction_factor: '0.5',
+  half_day_hours_threshold: '0.6',
+  bonus_default_enabled: '1',
+  bonus_default_amount: '0',
+  bonus_default_label: 'Performance Bonus',
+  advance_salary_enabled: '1',
+  advance_max_percent: '50',
+  advance_auto_deduct: '1',
+  other_deduction_default_label: 'Other Authorized Deduction',
+  other_deduction_default_amount: '0',
+  salary_require_approval: '1',
 };
 
 const DEFAULT_EXPENSE_CATEGORIES = [
@@ -104,13 +140,13 @@ export function seedInitialData(): void {
     for (const pid of permByCode.values()) grant.run(adminId, pid);
 
     const managerId = getRoleId('Manager');
-    for (const code of ['dashboard.view', 'customers.view', 'customers.manage', 'orders.manage', 'invoices.manage', 'payments.manage', 'expenses.manage', 'employees.manage', 'attendance.manage', 'reports.view']) {
+    for (const code of ['dashboard.view', 'customers.view', 'customers.manage', 'orders.manage', 'invoices.manage', 'payments.manage', 'expenses.manage', 'employees.manage', 'attendance.manage', 'leaves.manage', 'overtime.manage', 'reports.view']) {
       const pid = permByCode.get(code);
       if (pid) grant.run(managerId, pid);
     }
 
     const accountantId = getRoleId('Accountant');
-    for (const code of ['dashboard.view', 'customers.view', 'invoices.manage', 'payments.manage', 'expenses.manage', 'employees.manage', 'attendance.manage', 'salaries.view', 'reports.view']) {
+    for (const code of ['dashboard.view', 'customers.view', 'invoices.manage', 'payments.manage', 'expenses.manage', 'employees.manage', 'attendance.manage', 'leaves.manage', 'overtime.manage', 'salaries.view', 'salaries.edit', 'reports.view']) {
       const pid = permByCode.get(code);
       if (pid) grant.run(accountantId, pid);
     }

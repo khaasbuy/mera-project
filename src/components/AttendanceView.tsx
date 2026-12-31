@@ -194,6 +194,8 @@ export function AttendanceView({
     check_out: string;
     notes: string;
     edit_reason: string;
+    override_late_minutes: string;
+    override_overtime_minutes: string;
     is_manual_edit?: number | null;
     last_edited_by?: string | null;
     last_edited_at?: string | null;
@@ -671,6 +673,8 @@ export function AttendanceView({
       check_out: (d?.dirty ? d.check_out : row.check_out) || '',
       notes: (d?.dirty ? d.notes : row.notes) || '',
       edit_reason: '',
+      override_late_minutes: row.late_minutes !== null && row.late_minutes !== undefined ? String(row.late_minutes) : '',
+      override_overtime_minutes: row.overtime_minutes !== null && row.overtime_minutes !== undefined ? String(row.overtime_minutes) : '',
       is_manual_edit: row.is_manual_edit,
       last_edited_by: row.last_edited_by,
       last_edited_at: row.last_edited_at,
@@ -699,6 +703,8 @@ export function AttendanceView({
       check_out: existing?.check_out || (existing ? '' : sched.officeEnd),
       notes: existing?.notes || '',
       edit_reason: '',
+      override_late_minutes: existing?.late_minutes !== null && existing?.late_minutes !== undefined ? String(existing.late_minutes) : '',
+      override_overtime_minutes: existing?.overtime_minutes !== null && existing?.overtime_minutes !== undefined ? String(existing.overtime_minutes) : '',
       is_manual_edit: existing?.is_manual_edit,
       last_edited_by: existing?.last_edited_by,
       last_edited_at: existing?.last_edited_at,
@@ -718,6 +724,10 @@ export function AttendanceView({
         check_out: editModal.status === 'Present' || editModal.status === 'Half Day' ? editModal.check_out : '',
         notes: editModal.notes.trim(),
         edit_reason: editModal.edit_reason.trim(),
+        override_late_minutes:
+          editModal.override_late_minutes.trim() !== '' ? Number(editModal.override_late_minutes) : null,
+        override_overtime_minutes:
+          editModal.override_overtime_minutes.trim() !== '' ? Number(editModal.override_overtime_minutes) : null,
         manual_edit: true,
       };
       if (editModal.attendanceId) {
@@ -2198,6 +2208,33 @@ export function AttendanceView({
                     )}
                   </>
                 )}
+
+                <div>
+                  <label className="block text-[12.5px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Manual Late Override (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editModal.override_late_minutes}
+                    onChange={(e) => setEditModal({ ...editModal, override_late_minutes: e.target.value })}
+                    placeholder="Blank = auto-calculate"
+                    className="w-full px-3 py-2 text-[13px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12.5px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Manual OT Override (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editModal.override_overtime_minutes}
+                    onChange={(e) => setEditModal({ ...editModal, override_overtime_minutes: e.target.value })}
+                    placeholder="Blank = auto-calculate"
+                    className="w-full px-3 py-2 text-[13px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg"
+                  />
+                </div>
 
                 <div className="sm:col-span-2">
                   <label className="block text-[12.5px] font-medium text-slate-700 dark:text-slate-300 mb-1">

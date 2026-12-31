@@ -24,6 +24,11 @@ import { PrintRoot } from './components/PrintRoot';
 import { SettingsView } from './components/SettingsView';
 import { StartupSplash } from './components/StartupSplash';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api';
+import {
+  applyUiThemeMode,
+  readStoredUiThemeMode,
+  type UiThemeMode,
+} from './lib/uiTheme';
 import type {
   AuthUser,
   CompanySettings,
@@ -104,6 +109,7 @@ export default function App() {
       return 'light';
     }
   });
+  const [uiMode, setUiMode] = useState<UiThemeMode>(() => readStoredUiThemeMode());
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -113,6 +119,10 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    applyUiThemeMode(uiMode);
+  }, [uiMode]);
 
   const [triggers, setTriggers] = useState({
     customer: 0,
@@ -302,6 +312,32 @@ export default function App() {
     Boolean(user) &&
     (user!.role_name === 'Administrator' || user!.permissions.includes('salaries.view'));
 
+  const canEditSalaries =
+    Boolean(user) &&
+    (user!.role_name === 'Administrator' ||
+      user!.permissions.includes('salaries.edit') ||
+      user!.permissions.includes('salaries.approve'));
+
+  const canApproveSalaries =
+    Boolean(user) &&
+    (user!.role_name === 'Administrator' || user!.permissions.includes('salaries.approve'));
+
+  const canManageEmployees =
+    Boolean(user) &&
+    (user!.role_name === 'Administrator' || user!.permissions.includes('employees.manage'));
+
+  const canManageLeaves =
+    Boolean(user) &&
+    (user!.role_name === 'Administrator' ||
+      user!.permissions.includes('leaves.manage') ||
+      user!.permissions.includes('employees.manage'));
+
+  const canManageOvertime =
+    Boolean(user) &&
+    (user!.role_name === 'Administrator' ||
+      user!.permissions.includes('overtime.manage') ||
+      user!.permissions.includes('employees.manage'));
+
   const canManageAttendance =
     Boolean(user) &&
     (user!.role_name === 'Administrator' ||
@@ -350,6 +386,8 @@ export default function App() {
         notifications={dashboard?.notifications || []}
         dbConnected={dbConnected}
         appVersion={appVersion}
+        uiMode={uiMode}
+        onChangeUiMode={setUiMode}
         onLogout={handleLogout}
       >
         {activeModule === 'dashboard' && (
@@ -358,6 +396,7 @@ export default function App() {
             loading={dashboardLoading}
             settings={settings}
             theme={theme}
+            uiMode={uiMode}
             onNavigate={setActiveModule}
             onQuickAction={handleQuickAction}
           />
@@ -461,6 +500,11 @@ export default function App() {
             openAddTrigger={triggers.employee}
             canViewSalaries={canViewSalaries}
             canManageAttendance={canManageAttendance}
+            canManageEmployees={canManageEmployees}
+            canManageLeaves={canManageLeaves}
+            canManageOvertime={canManageOvertime}
+            canEditSalaries={canEditSalaries}
+            canApproveSalaries={canApproveSalaries}
           />
         )}
 
@@ -479,6 +523,11 @@ export default function App() {
             onToast={showToast}
             canViewSalaries={canViewSalaries}
             canManageAttendance={canManageAttendance}
+            canManageEmployees={canManageEmployees}
+            canManageLeaves={canManageLeaves}
+            canManageOvertime={canManageOvertime}
+            canEditSalaries={canEditSalaries}
+            canApproveSalaries={canApproveSalaries}
           />
         )}
 
@@ -495,6 +544,8 @@ export default function App() {
         {activeModule === 'settings' && (
           <SettingsView
             settings={settings}
+            uiMode={uiMode}
+            onChangeUiMode={setUiMode}
             onSettingsSaved={(updated) => setSettings(updated)}
             onToast={showToast}
           />

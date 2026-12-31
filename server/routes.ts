@@ -19,6 +19,16 @@ import {
 } from './db';
 import { getDemoDataStatus, removeDemoData, seedDemoData } from './demoData';
 import { registerBulkRoutes } from './bulkRoutes';
+import { registerHrPayrollRoutes } from './hrPayrollRoutes';
+import {
+  blobToDataUrl,
+  diffProfileFields,
+  normalizeEmploymentStatus,
+  registerEmployeeProfileRoutes,
+  sanitizeEmployeeRow,
+  statusToIsActive,
+  writeEmployeeProfileLog,
+} from './employeeProfileRoutes';
 import {
   createSession,
   hashPassword,
@@ -4309,18 +4319,31 @@ export function createApiRouter(): Router {
   // ---------------- EMPLOYEES & SALARIES (RBAC-PROTECTED) ----------------
   router.get('/employees', (req: Request, res: Response) => {
     const perms = req.authUser?.permissions || [];
-    const canSeeSalary =
+    const canSeeAllEmployees =
       req.authUser?.role_name === 'Administrator' ||
       perms.includes('employees.manage') ||
-      perms.includes('salaries.view');
-    const rows = getDb()
-      .prepare(`SELECT * FROM employees ORDER BY id DESC`)
-      .all()
-      .map((emp) =>
-        canSeeSalary
-          ? emp
-          : { ...emp, monthly_salary: 0, salary_restricted: true }
-      );
+      perms.includes('attendance.manage') ||
+      perms.includes('salaries.view') ||
+      perms.includes('leaves.manage') ||
+      perms.includes('overtime.manage');
+    const db = getDb();
+    const rawRows = canSeeAllEmployees
+      ? (db
+          .prepare(
+            `SELECT e.*, (SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id = e.id) AS documents_count
+             FROM employees e
+             ORDER BY e.id DESC`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : (db
+          .prepare(
+            `SELECT e.*, (SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id = e.id) AS documents_count
+             FROM employees e
+             WHERE e.linked_user_id = ?
+             ORDER BY e.id DESC`
+          )
+          .all(req.authUser?.id ?? -1) as Array<Record<string, unknown>>);
+    const rows = rawRows.map((emp) => sanitizeEmployeeRow(emp, req.authUser, Number(emp.documents_count || 0)));
     res.json({ employees: rows });
   });
 
@@ -4385,7 +4408,10 @@ export function createApiRouter(): Router {
         };
       });
     const attendanceSummary = summarizeAttendanceRecords(attendanceRecords, monthKey);
-    const safeEmployee = canSeeSalary ? employee : { ...employee, monthly_salary: 0, salary_restricted: true };
+    const docsCount = Number(
+      (db.prepare(`SELECT COUNT(*) AS c FROM employee_documents WHERE employee_id = ?`).get(id) as { c: number } | undefined)?.c ?? 0
+    );
+    const safeEmployee = sanitizeEmployeeRow(employee as Record<string, unknown>, req.authUser, docsCount);
 
     res.json({
       employee: safeEmployee,
@@ -4420,21 +4446,34 @@ export function createApiRouter(): Router {
           throw new Error(`DUPLICATE_EMPLOYEE:${String(dup.employee_code)}`);
         }
 
-        const code = nextSequenceForTable('employees', 'employee_code', 'EMP', 3, tx);
+        const requestedCode = parsed.data.employee_code ? parsed.data.employee_code.trim() : '';
+        if (requestedCode) {
+          const codeDup = tx
+            .prepare(`SELECT id FROM employees WHERE lower(trim(employee_code)) = lower(trim(?)) LIMIT 1`)
+            .get(requestedCode);
+          if (codeDup) {
+            throw new Error(`DUPLICATE_CODE:${requestedCode}`);
+          }
+        }
+        const code = requestedCode || nextSequenceForTable('employees', 'employee_code', 'EMP', 3, tx);
+        const empStatus = parsed.data.employment_status ?? (parsed.data.is_active ? 'Active' : 'Inactive');
+        const syncedActive = statusToIsActive(empStatus, parsed.data.is_active);
+
         const info = tx
           .prepare(
             `INSERT INTO employees (
-               employee_code, full_name, designation, department, phone, address,
-               monthly_salary, salary_type, emergency_contact, notes, joining_date, is_active,
+               employee_code, full_name, father_name, designation, department, phone, email, cnic, date_of_birth, address,
+               monthly_salary, salary_type, emergency_contact, notes, joining_date, is_active, employment_status,
                custom_schedule_enabled, shift_start_time, shift_end_time,
                break_duration_minutes, grace_period_minutes, standard_working_hours
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
-            code, parsed.data.full_name, parsed.data.designation, parsed.data.department,
-            parsed.data.phone, parsed.data.address, parsed.data.monthly_salary, parsed.data.salary_type,
-            parsed.data.emergency_contact, parsed.data.notes, parsed.data.joining_date, parsed.data.is_active,
+            code, parsed.data.full_name, parsed.data.father_name ?? '', parsed.data.designation, parsed.data.department,
+            parsed.data.phone, parsed.data.email ?? '', parsed.data.cnic ?? '', parsed.data.date_of_birth ?? '', parsed.data.address,
+            parsed.data.monthly_salary, parsed.data.salary_type,
+            parsed.data.emergency_contact, parsed.data.notes, parsed.data.joining_date, syncedActive, empStatus,
             parsed.data.custom_schedule_enabled ?? 0,
             parsed.data.shift_start_time ?? '',
             parsed.data.shift_end_time ?? '',
@@ -4442,12 +4481,31 @@ export function createApiRouter(): Router {
             parsed.data.grace_period_minutes ?? null,
             parsed.data.standard_working_hours ?? null
           );
+        const newId = Number(info.lastInsertRowid);
+        const adminName = req.authUser?.username || 'system';
+        tx.prepare(
+          `INSERT INTO employee_profile_logs (employee_id, action, changes_json, reason, edited_by)
+           VALUES (?, 'PROFILE_CREATE', ?, 'Employee created', ?)`
+        ).run(
+          newId,
+          JSON.stringify([
+            { field: 'full_name', label: 'Full Name', old_value: '—', new_value: parsed.data.full_name },
+            { field: 'designation', label: 'Designation', old_value: '—', new_value: parsed.data.designation },
+            { field: 'employment_status', label: 'Employment Status', old_value: '—', new_value: empStatus },
+          ]),
+          adminName
+        );
         if (req.authUser) writeAuditLog(req.authUser, 'CREATE', 'Employee', code, `Added employee ${parsed.data.full_name}`);
-        return tx.prepare(`SELECT * FROM employees WHERE id = ?`).get(Number(info.lastInsertRowid));
+        return tx.prepare(`SELECT * FROM employees WHERE id = ?`).get(newId) as Record<string, unknown>;
       });
-      res.status(201).json({ employee });
+      res.status(201).json({ employee: sanitizeEmployeeRow(employee, req.authUser, 0) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      if (msg.startsWith('DUPLICATE_CODE:')) {
+        const dupCode = msg.split(':')[1] || '';
+        res.status(409).json({ error: `Employee ID "${dupCode}" is already in use.` });
+        return;
+      }
       if (msg.startsWith('DUPLICATE_EMPLOYEE:')) {
         const dupCode = msg.split(':')[1] || '';
         res.status(409).json({ error: `An employee with the same details already exists (${dupCode}). Duplicate employee records are blocked.` });
@@ -4465,6 +4523,16 @@ export function createApiRouter(): Router {
     const db = getDb();
     const existing = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
     if (!existing) { res.status(404).json({ error: 'Employee not found' }); return; }
+    const nextCode = parsed.data.employee_code ? parsed.data.employee_code.trim() : String(existing.employee_code || '');
+    if (nextCode.toLowerCase() !== String(existing.employee_code || '').toLowerCase()) {
+      const codeDup = db
+        .prepare(`SELECT id FROM employees WHERE id != ? AND lower(trim(employee_code)) = lower(trim(?)) LIMIT 1`)
+        .get(id, nextCode);
+      if (codeDup) {
+        res.status(409).json({ error: `Employee ID "${nextCode}" is already assigned to another employee.` });
+        return;
+      }
+    }
     const cleanPhone = parsed.data.phone.trim();
     if (cleanPhone) {
       const dup = db
@@ -4482,18 +4550,34 @@ export function createApiRouter(): Router {
       'custom_schedule_enabled' in (req.body || {}) ||
       'shift_start_time' in (req.body || {}) ||
       'shift_end_time' in (req.body || {});
+    const prevStatus = normalizeEmploymentStatus(existing.employment_status, existing.is_active);
+    const nextStatus = parsed.data.employment_status
+      ? parsed.data.employment_status
+      : parsed.data.is_active === 0 && (prevStatus === 'Active' || prevStatus === 'On Leave')
+      ? 'Inactive'
+      : parsed.data.is_active === 1 && prevStatus !== 'Active' && prevStatus !== 'On Leave'
+      ? 'Active'
+      : prevStatus;
+    const syncedActive = statusToIsActive(nextStatus, parsed.data.is_active);
+    const nextFatherName = 'father_name' in (req.body || {}) ? (parsed.data.father_name ?? '') : String(existing.father_name ?? '');
+    const nextEmail = 'email' in (req.body || {}) ? (parsed.data.email ?? '') : String(existing.email ?? '');
+    const nextCnic = 'cnic' in (req.body || {}) ? (parsed.data.cnic ?? '') : String(existing.cnic ?? '');
+    const nextDob = 'date_of_birth' in (req.body || {}) ? (parsed.data.date_of_birth ?? '') : String(existing.date_of_birth ?? '');
+
     db.prepare(
       `UPDATE employees
-       SET full_name = ?, designation = ?, department = ?, phone = ?, address = ?,
+       SET employee_code = ?, full_name = ?, father_name = ?, designation = ?, department = ?, phone = ?,
+           email = ?, cnic = ?, date_of_birth = ?, address = ?,
            monthly_salary = ?, salary_type = ?, emergency_contact = ?, notes = ?,
-           joining_date = ?, is_active = ?,
+           joining_date = ?, is_active = ?, employment_status = ?,
            custom_schedule_enabled = ?, shift_start_time = ?, shift_end_time = ?,
            break_duration_minutes = ?, grace_period_minutes = ?, standard_working_hours = ?
        WHERE id = ?`
     ).run(
-      parsed.data.full_name, parsed.data.designation, parsed.data.department, parsed.data.phone,
-      parsed.data.address, parsed.data.monthly_salary, parsed.data.salary_type, parsed.data.emergency_contact,
-      parsed.data.notes, parsed.data.joining_date, parsed.data.is_active,
+      nextCode, parsed.data.full_name, nextFatherName, parsed.data.designation, parsed.data.department, parsed.data.phone,
+      nextEmail, nextCnic, nextDob, parsed.data.address,
+      parsed.data.monthly_salary, parsed.data.salary_type, parsed.data.emergency_contact,
+      parsed.data.notes, parsed.data.joining_date, syncedActive, nextStatus,
       hasSchedulePayload ? (parsed.data.custom_schedule_enabled ? 1 : 0) : Number(existing.custom_schedule_enabled ?? 0),
       hasSchedulePayload ? (parsed.data.shift_start_time ?? '') : String(existing.shift_start_time ?? ''),
       hasSchedulePayload ? (parsed.data.shift_end_time ?? '') : String(existing.shift_end_time ?? ''),
@@ -4508,8 +4592,36 @@ export function createApiRouter(): Router {
         : (existing.standard_working_hours !== null && existing.standard_working_hours !== undefined ? Number(existing.standard_working_hours) : null),
       id
     );
-    if (req.authUser) writeAuditLog(req.authUser, 'UPDATE', 'Employee', String(existing.employee_code), `Updated employee ${parsed.data.full_name}`);
-    res.json({ employee: db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) });
+    const diffs = diffProfileFields(
+      { ...existing, employment_status: prevStatus },
+      {
+        employee_code: nextCode,
+        full_name: parsed.data.full_name,
+        father_name: nextFatherName,
+        phone: parsed.data.phone,
+        email: nextEmail,
+        cnic: nextCnic,
+        date_of_birth: nextDob,
+        address: parsed.data.address,
+        joining_date: parsed.data.joining_date,
+        designation: parsed.data.designation,
+        department: parsed.data.department,
+        monthly_salary: parsed.data.monthly_salary,
+        salary_type: parsed.data.salary_type,
+        employment_status: nextStatus,
+        emergency_contact: parsed.data.emergency_contact,
+        notes: parsed.data.notes,
+      }
+    );
+    if (diffs.length > 0) {
+      writeEmployeeProfileLog(id, 'PROFILE_UPDATE', diffs, parsed.data.edit_reason || 'Employee updated', req.authUser?.username || 'system');
+    }
+    if (req.authUser) writeAuditLog(req.authUser, 'UPDATE', 'Employee', nextCode, `Updated employee ${parsed.data.full_name}`);
+    const updatedEmp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) as Record<string, unknown>;
+    const docsCount = Number(
+      (db.prepare(`SELECT COUNT(*) AS c FROM employee_documents WHERE employee_id = ?`).get(id) as { c: number } | undefined)?.c ?? 0
+    );
+    res.json({ employee: sanitizeEmployeeRow(updatedEmp, req.authUser, docsCount) });
   });
 
   router.put('/employees/:id/schedule', requireAnyPermission(['settings.manage', 'employees.manage', 'attendance.manage']), (req: Request, res: Response) => {
@@ -4552,7 +4664,8 @@ export function createApiRouter(): Router {
           : `Reset ${existing.full_name} to default company duty schedule`
       );
     }
-    res.json({ employee: db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) });
+    const updatedEmp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) as Record<string, unknown>;
+    res.json({ employee: sanitizeEmployeeRow(updatedEmp, req.authUser) });
   });
 
   // ---------------- ATTENDANCE MANAGEMENT ----------------
@@ -5000,9 +5113,31 @@ export function createApiRouter(): Router {
       | { id: number; status: string; check_in: string; check_out: string; is_manual_edit: number }
       | undefined;
 
-    const metrics = computeStoredMetrics(emp, parsed.data.status, checkIn, checkOut);
+    const monthKeyForLock = parsed.data.attendance_date.slice(0, 7);
+    const lockedSalary = db
+      .prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`)
+      .get(parsed.data.employee_id, monthKeyForLock) as { id: number } | undefined;
+    if (lockedSalary) {
+      res.status(409).json({ error: `Cannot modify attendance for ${monthKeyForLock} because payroll for this employee is locked. Unlock the salary record first.` });
+      return;
+    }
+
+    const baseMetrics = computeStoredMetrics(emp, parsed.data.status, checkIn, checkOut);
+    const metrics = {
+      ...baseMetrics,
+      lateMinutes:
+        parsed.data.override_late_minutes !== undefined && parsed.data.override_late_minutes !== null
+          ? Math.max(0, Math.round(parsed.data.override_late_minutes))
+          : baseMetrics.lateMinutes,
+      overtimeMinutes:
+        parsed.data.override_overtime_minutes !== undefined && parsed.data.override_overtime_minutes !== null
+          ? Math.max(0, Math.round(parsed.data.override_overtime_minutes))
+          : baseMetrics.overtimeMinutes,
+    };
     const isManualEdit =
       Boolean(parsed.data.manual_edit) ||
+      parsed.data.override_late_minutes !== undefined ||
+      parsed.data.override_overtime_minutes !== undefined ||
       Boolean(
         existing &&
           (existing.check_in !== checkIn || existing.check_out !== checkOut || existing.status !== parsed.data.status)
@@ -5168,18 +5303,40 @@ export function createApiRouter(): Router {
       | undefined;
     if (!existing) { res.status(404).json({ error: 'Attendance record not found' }); return; }
 
+    const monthKeyForLock = existing.attendance_date.slice(0, 7);
+    const lockedSalary = db
+      .prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`)
+      .get(existing.employee_id, monthKeyForLock) as { id: number } | undefined;
+    if (lockedSalary) {
+      res.status(409).json({ error: `Cannot modify attendance for ${monthKeyForLock} because payroll for this employee is locked. Unlock the salary record first.` });
+      return;
+    }
+
     const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(existing.employee_id) as EmployeeScheduleLike | undefined;
     const leaveType = normalizeLeaveType(parsed.data.status, parsed.data.leave_type);
     const clearTimes = parsed.data.status === 'Absent' || parsed.data.status === 'Leave' || parsed.data.status === 'Holiday';
     const nextCheckIn = clearTimes ? '' : parsed.data.check_in;
     const nextCheckOut = clearTimes ? '' : parsed.data.check_out;
-    const metrics = computeStoredMetrics(emp, parsed.data.status, nextCheckIn, nextCheckOut);
+    const baseMetrics = computeStoredMetrics(emp, parsed.data.status, nextCheckIn, nextCheckOut);
+    const metrics = {
+      ...baseMetrics,
+      lateMinutes:
+        parsed.data.override_late_minutes !== undefined && parsed.data.override_late_minutes !== null
+          ? Math.max(0, Math.round(parsed.data.override_late_minutes))
+          : baseMetrics.lateMinutes,
+      overtimeMinutes:
+        parsed.data.override_overtime_minutes !== undefined && parsed.data.override_overtime_minutes !== null
+          ? Math.max(0, Math.round(parsed.data.override_overtime_minutes))
+          : baseMetrics.overtimeMinutes,
+    };
     const actor = req.authUser?.username || 'system';
     const editReason = parsed.data.edit_reason || '';
     const changed =
       existing.status !== parsed.data.status ||
       existing.check_in !== nextCheckIn ||
-      existing.check_out !== nextCheckOut;
+      existing.check_out !== nextCheckOut ||
+      parsed.data.override_late_minutes !== undefined ||
+      parsed.data.override_overtime_minutes !== undefined;
     const isManualEdit = Boolean(parsed.data.manual_edit) || changed;
 
     db.prepare(
@@ -5650,6 +5807,7 @@ export function createApiRouter(): Router {
     const rows = getDb()
       .prepare(
         `SELECT sp.*, e.employee_code, e.full_name AS employee_name, e.designation, e.department,
+                e.photo_blob, e.photo_mime,
                 COALESCE(NULLIF(sp.salary_type, ''), e.salary_type, 'Monthly') AS salary_type
          FROM salary_payments sp
          JOIN employees e ON e.id = sp.employee_id
@@ -5663,8 +5821,13 @@ export function createApiRouter(): Router {
         const netSalary = Number(s.net_salary || 0) > 0 || (paid === 0 && remaining === 0)
           ? Number(s.net_salary || 0)
           : Math.round((paid + remaining) * 100) / 100;
+        const copy = { ...(s as Record<string, unknown>) };
+        const employeePhotoDataUrl = blobToDataUrl(copy.photo_blob, copy.photo_mime);
+        delete copy.photo_blob;
+        delete copy.photo_mime;
         return {
-          ...s,
+          ...copy,
+          employee_photo_data_url: employeePhotoDataUrl,
           net_salary: netSalary,
           payment_status: derivePaymentStatus(netSalary, paid),
         };
@@ -5781,13 +5944,16 @@ export function createApiRouter(): Router {
         ? Number(salary.net_salary || 0)
         : Math.round((paid + remaining) * 100) / 100;
 
+    const safeEmployee = employee ? sanitizeEmployeeRow(employee as unknown as Record<string, unknown>, req.authUser) : undefined;
+    const empPhotoDataUrl = safeEmployee ? String(safeEmployee.photo_data_url || '') : '';
     res.json({
       salary: {
         ...salary,
+        employee_photo_data_url: empPhotoDataUrl,
         net_salary: netSalary,
         payment_status: derivePaymentStatus(netSalary, paid),
       },
-      employee,
+      employee: safeEmployee,
       adjustment_logs: logs,
       late_records: lateRecords,
       attendance_summary: summary,
@@ -6102,7 +6268,7 @@ export function createApiRouter(): Router {
     };
   }
 
-  router.post('/salaries', requirePermission('salaries.view'), (req: Request, res: Response) => {
+  router.post('/salaries', requireAnyPermission(['salaries.edit', 'salaries.approve']), (req: Request, res: Response) => {
     const parsed = salaryPaymentSchema.safeParse(req.body);
     if (!parsed.success) { handleZodError(res, parsed.error); return; }
     const db = getDb();
@@ -6114,6 +6280,14 @@ export function createApiRouter(): Router {
     const comp = resolveSalaryComputation(db, parsed.data, emp);
     const monthLabel = parsed.data.month_label || (comp.monthKey ? monthKeyToLabel(comp.monthKey) : '');
     const editor = req.authUser?.username || 'system';
+    const lateDaysVal = parsed.data.late_days ?? 0;
+    const lateModeVal = parsed.data.late_deduction_mode || 'per_minute';
+    const normalOtHoursVal = parsed.data.normal_ot_hours ?? comp.otHours;
+    const normalOtRateVal = parsed.data.normal_ot_rate ?? comp.otRate;
+    const normalOtAmountVal = parsed.data.normal_ot_amount ?? comp.otAmount;
+    const holidayOtHoursVal = parsed.data.holiday_ot_hours ?? 0;
+    const holidayOtRateVal = parsed.data.holiday_ot_rate ?? 0;
+    const holidayOtAmountVal = parsed.data.holiday_ot_amount ?? 0;
 
     try {
       let createdId = 0;
@@ -6124,14 +6298,16 @@ export function createApiRouter(): Router {
             `INSERT INTO salary_payments (
               employee_id, month_label, month_key, salary_type, working_days,
               present_days, absent_days, half_days, paid_leave_days, unpaid_leave_days, holiday_days,
-              late_minutes, late_deduction_rate, late_deduction, late_deduction_manual,
+              late_minutes, late_days, late_deduction_mode, late_deduction_rate, late_deduction, late_deduction_manual,
               ot_hours, ot_rate, ot_amount, ot_manual,
+              normal_ot_hours, normal_ot_rate, normal_ot_amount,
+              holiday_ot_hours, holiday_ot_rate, holiday_ot_amount,
               leave_deduction, leave_deduction_manual,
               other_allowances, other_deductions,
               attendance_deduction, calculated_payable, manual_adjustment, adjustment_reason,
               base_salary, advance_amount, deductions, bonus, net_salary, amount, remaining_salary,
-              payment_date, payment_method, status, notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+              payment_date, payment_method, status, approval_status, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, datetime('now'))`
           )
           .run(
             parsed.data.employee_id,
@@ -6146,6 +6322,8 @@ export function createApiRouter(): Router {
             comp.unpaidLeaveDays,
             comp.holidayDays,
             comp.lateMinutes,
+            lateDaysVal,
+            lateModeVal,
             comp.lateDeductionRate,
             comp.lateDeduction,
             comp.lateDeductionManual,
@@ -6153,6 +6331,12 @@ export function createApiRouter(): Router {
             comp.otRate,
             comp.otAmount,
             comp.otManual,
+            normalOtHoursVal,
+            normalOtRateVal,
+            normalOtAmountVal,
+            holidayOtHoursVal,
+            holidayOtRateVal,
+            holidayOtAmountVal,
             comp.leaveDeduction,
             comp.leaveDeductionManual,
             comp.otherAllowances,
@@ -6245,7 +6429,7 @@ export function createApiRouter(): Router {
     }
   });
 
-  router.put('/salaries/:id', requirePermission('salaries.view'), (req: Request, res: Response) => {
+  router.put('/salaries/:id', requireAnyPermission(['salaries.edit', 'salaries.approve']), (req: Request, res: Response) => {
     const id = parseId(req.params.id);
     if (!id) { res.status(400).json({ error: 'Invalid salary record ID' }); return; }
     const parsed = salaryPaymentSchema.safeParse(req.body);
@@ -6255,6 +6439,10 @@ export function createApiRouter(): Router {
       | Record<string, unknown>
       | undefined;
     if (!existing) { res.status(404).json({ error: 'Salary record not found' }); return; }
+    if (Number(existing.is_locked || 0) === 1) {
+      res.status(409).json({ error: 'This salary record is finalized and locked. Unlock it first before making changes.' });
+      return;
+    }
 
     const emp = db
       .prepare(`SELECT * FROM employees WHERE id = ?`)
@@ -6449,9 +6637,22 @@ export function createApiRouter(): Router {
       'theme', 'default_printer', 'db_mode', 'lan_server_port',
       'attendance_office_start', 'attendance_office_end', 'attendance_break_minutes',
       'attendance_grace_minutes', 'attendance_standard_hours',
+      // Extended Employee & Payroll Global Defaults
+      'salary_default_type', 'salary_working_days', 'attendance_weekly_holidays',
+      'late_deduction_enabled', 'late_deduction_mode', 'late_rate_per_minute',
+      'late_rate_per_hour', 'repeated_late_count', 'repeated_late_penalty_days',
+      'overtime_enabled', 'overtime_normal_multiplier', 'overtime_holiday_multiplier',
+      'overtime_normal_rate_override', 'overtime_holiday_rate_override', 'overtime_require_approval',
+      'leave_casual_annual_quota', 'leave_sick_annual_quota', 'leave_annual_quota',
+      'leave_paid_deducts_salary', 'leave_unpaid_deducts_daily',
+      'half_day_deduction_factor', 'half_day_hours_threshold',
+      'bonus_default_enabled', 'bonus_default_amount', 'bonus_default_label',
+      'advance_salary_enabled', 'advance_max_percent', 'advance_auto_deduct',
+      'other_deduction_default_label', 'other_deduction_default_amount',
+      'salary_require_approval',
     ]);
 
-    // Validate attendance timing settings when provided
+    // Validate attendance & payroll settings when provided
     const officeStartVal = parsed.data.attendance_office_start;
     const officeEndVal = parsed.data.attendance_office_end;
     if (officeStartVal !== undefined && !isValidTimeHHMM(officeStartVal)) {
@@ -6462,26 +6663,51 @@ export function createApiRouter(): Router {
       res.status(400).json({ error: 'Office End Time must be a valid time.' });
       return;
     }
-    if (parsed.data.attendance_break_minutes !== undefined) {
-      const n = Number(parsed.data.attendance_break_minutes);
-      if (!Number.isFinite(n) || n < 0 || n > 480) {
-        res.status(400).json({ error: 'Break Duration must be between 0 and 480 minutes.' });
-        return;
+    const numericRanges: Array<[string, number, number, string]> = [
+      ['attendance_break_minutes', 0, 480, 'Break Duration'],
+      ['attendance_grace_minutes', 0, 240, 'Grace Period'],
+      ['attendance_standard_hours', 1, 24, 'Standard Working Hours'],
+      ['salary_working_days', 1, 31, 'Monthly Working Days'],
+      ['late_rate_per_minute', 0, 100000, 'Late Rate per Minute'],
+      ['late_rate_per_hour', 0, 500000, 'Late Rate per Hour'],
+      ['repeated_late_count', 1, 31, 'Repeated Late Threshold'],
+      ['repeated_late_penalty_days', 0, 10, 'Repeated Late Penalty Days'],
+      ['overtime_normal_multiplier', 0, 10, 'Normal Overtime Multiplier'],
+      ['overtime_holiday_multiplier', 0, 10, 'Holiday Overtime Multiplier'],
+      ['overtime_normal_rate_override', 0, 500000, 'Normal OT Rate Override'],
+      ['overtime_holiday_rate_override', 0, 500000, 'Holiday OT Rate Override'],
+      ['leave_casual_annual_quota', 0, 365, 'Casual Leave Quota'],
+      ['leave_sick_annual_quota', 0, 365, 'Sick Leave Quota'],
+      ['leave_annual_quota', 0, 365, 'Annual Leave Quota'],
+      ['half_day_deduction_factor', 0, 1, 'Half-Day Deduction Factor'],
+      ['half_day_hours_threshold', 0.1, 1, 'Half-Day Hours Threshold'],
+      ['bonus_default_amount', 0, 10000000, 'Default Bonus Amount'],
+      ['advance_max_percent', 0, 100, 'Max Advance Salary %'],
+      ['other_deduction_default_amount', 0, 10000000, 'Default Other Deduction'],
+    ];
+    for (const [key, min, max, label] of numericRanges) {
+      const raw = (parsed.data as Record<string, string | undefined>)[key];
+      if (raw !== undefined && raw !== '') {
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n < min || n > max) {
+          res.status(400).json({ error: `${label} must be between ${min} and ${max}.` });
+          return;
+        }
       }
     }
-    if (parsed.data.attendance_grace_minutes !== undefined) {
-      const n = Number(parsed.data.attendance_grace_minutes);
-      if (!Number.isFinite(n) || n < 0 || n > 240) {
-        res.status(400).json({ error: 'Grace Period must be between 0 and 240 minutes.' });
-        return;
-      }
+    if (
+      parsed.data.salary_default_type !== undefined &&
+      !['Monthly', 'Daily', 'Hourly', 'Contract'].includes(parsed.data.salary_default_type)
+    ) {
+      res.status(400).json({ error: 'Default Salary Type must be Monthly, Daily, Hourly, or Contract.' });
+      return;
     }
-    if (parsed.data.attendance_standard_hours !== undefined) {
-      const n = Number(parsed.data.attendance_standard_hours);
-      if (!Number.isFinite(n) || n < 1 || n > 24) {
-        res.status(400).json({ error: 'Standard Working Hours must be between 1 and 24.' });
-        return;
-      }
+    if (
+      parsed.data.late_deduction_mode !== undefined &&
+      !['per_minute', 'per_hour', 'repeated_late', 'none'].includes(parsed.data.late_deduction_mode)
+    ) {
+      res.status(400).json({ error: 'Late Deduction Mode must be per_minute, per_hour, repeated_late, or none.' });
+      return;
     }
 
     withTransaction((tx) => {
@@ -8057,6 +8283,8 @@ export function createApiRouter(): Router {
   });
 
   registerBulkRoutes(router);
+  registerHrPayrollRoutes(router);
+  registerEmployeeProfileRoutes(router);
 
   return router;
 }

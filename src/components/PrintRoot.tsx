@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { OfficialLogo } from './BrandMark';
+import { EmployeeAvatar } from './EmployeeAvatar';
 import { MachineSlipA5Document } from './MachineSlipA5';
 import { formatCurrency, formatDisplayDate } from '../lib/erpMath';
 import { resolveInvoiceItemSpecFields } from '../lib/invoiceFields';
@@ -1315,6 +1316,15 @@ function SalarySlipPrintView({ salary, settings }: { salary: SalaryPayment; sett
   return (
     <div className="print-standard-page">
       <PrintHeader title="Salary Slip" settings={settings} docRef={salary.month_label} docDate={salary.payment_date} subtitle={salary.status} />
+      <div className="flex items-center gap-3 mb-2.5">
+        <EmployeeAvatar name={salary.employee_name} photoDataUrl={salary.employee_photo_data_url} size="lg" />
+        <div className="min-w-0">
+          <div className="text-[14px] font-bold text-[#172554]">{salary.employee_name || '—'}</div>
+          <div className="text-[11px] text-slate-600">
+            {[salary.employee_code, salary.designation, salary.department].filter(Boolean).join(' · ') || '—'}
+          </div>
+        </div>
+      </div>
       <InfoGrid
         items={[
           { label: 'Employee', value: salary.employee_name || '—' },
