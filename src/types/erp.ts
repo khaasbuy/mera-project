@@ -341,11 +341,15 @@ export interface SupplierProduct {
   id: number;
   supplier_id: number;
   product_id: number;
+  catalog_product_id?: number;
   product_code?: string;
   product_name: string;
+  category_id?: number | null;
   category_name?: string;
   product_unit?: string;
   product_base_rate?: number;
+  product_description?: string;
+  product_is_active?: number;
   supplier_sku: string;
   default_unit: string;
   default_unit_cost: number | null;
@@ -361,6 +365,7 @@ export interface PurchaseItem {
   id?: number;
   purchase_id?: number;
   product_id?: number | null;
+  supplier_catalog_id?: number | null;
   item_name: string;
   quantity: number;
   unit: string;
@@ -1066,6 +1071,8 @@ export type MasterDataKey =
   | 'machines'
   | 'product_categories'
   | 'products'
+  | 'supplier_categories'
+  | 'supplier_products'
   | 'paper_types'
   | 'gsm_options'
   | 'paper_sizes'
@@ -1126,11 +1133,13 @@ export interface DashboardData {
     monthly_profit: number;
     current_month_sales: number;
     current_month_expenses: number;
+    current_month_purchases?: number;
   };
   monthly_overview: Array<{
     month: string;
     sales: number;
     expenses: number;
+    purchases?: number;
     payments: number;
     profit: number;
   }>;

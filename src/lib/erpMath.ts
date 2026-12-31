@@ -76,10 +76,10 @@ export function calculatePendingBalance(
 }
 
 /**
- * Calculates net monthly profit from sales and expenses.
+ * Calculates net profit on an accrual basis: Sales - Purchases - Expenses.
  */
-export function calculateProfit(sales: number, expenses: number): number {
-  return Math.round(((Number(sales) || 0) - (Number(expenses) || 0)) * 100) / 100;
+export function calculateProfit(sales: number, expenses: number, purchases = 0): number {
+  return Math.round(((Number(sales) || 0) - (Number(purchases) || 0) - (Number(expenses) || 0)) * 100) / 100;
 }
 
 /**

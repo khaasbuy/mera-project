@@ -12,7 +12,13 @@ import { useBulkSelection } from '../hooks/useBulkSelection';
 import { BulkActionBar, BulkCheckbox } from './ui/BulkActionBar';
 import { BulkEditModal, type BulkEditFieldConfig } from './ui/BulkEditModal';
 import { BulkDeleteDialog } from './ui/BulkDeleteDialog';
-import type { CompanySettings, JobOrder, MasterDataRecord } from '../types/erp';
+import type {
+  CompanySettings,
+  CustomProductionField,
+  CustomProductionFieldType,
+  JobOrder,
+  MasterDataRecord,
+} from '../types/erp';
 
 interface ModuleProps {
   settings: Partial<CompanySettings>;
@@ -572,6 +578,22 @@ export function MachinesView({ settings, onToast, onOpenOrder }: ModuleProps) {
 
 const PRINTING_SIDES_OPTIONS = ['Single Side', 'Double Side'] as const;
 
+const CUSTOM_FIELD_TYPE_OPTIONS: Array<{ value: CustomProductionFieldType; label: string }> = [
+  { value: 'text', label: 'Text' },
+  { value: 'number', label: 'Number' },
+  { value: 'dropdown', label: 'Dropdown' },
+  { value: 'date', label: 'Date' },
+  { value: 'textarea', label: 'Long Text / Notes' },
+];
+
+const CUSTOM_FIELD_TYPE_LABELS: Record<CustomProductionFieldType, string> = {
+  text: 'Text',
+  number: 'Number',
+  dropdown: 'Dropdown',
+  date: 'Date',
+  textarea: 'Notes',
+};
+
 const STANDARD_PRODUCT_FIELDS = new Set<string>([
   'Paper Type',
   'Paper GSM',
@@ -648,12 +670,14 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
   const [paperSizes, setPaperSizes] = useState<MasterDataRecord[]>([]);
   const [colours, setColours] = useState<MasterDataRecord[]>([]);
   const [finishings, setFinishings] = useState<MasterDataRecord[]>([]);
+  const [units, setUnits] = useState<MasterDataRecord[]>([]);
+  const [customProductionFields, setCustomProductionFields] = useState<CustomProductionField[]>([]);
   const [search, setSearch] = useState('');
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<MasterDataRecord | null>(null);
   const [form, setForm] = useState({
-    code: '', name: '', category_id: '', description: '', unit: 'pcs', base_rate: '0',
+    code: '', name: '', category_id: '', description: '', unit: 'Pcs', base_rate: '0',
     default_paper_type: '', default_gsm: '', default_paper_size: '', default_colour: '',
     default_printing_sides: '', default_finishing: '', is_active: 1,
   });
@@ -663,12 +687,63 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
   const [addFieldQuery, setAddFieldQuery] = useState('');
   const [selectedPredefinedField, setSelectedPredefinedField] = useState('');
 
+  // Create New Reusable Custom Field state (saves to /api/production-fields)
+  const [customFieldDialogOpen, setCustomFieldDialogOpen] = useState(false);
+  const [customFieldForm, setCustomFieldForm] = useState<{
+    label: string;
+    field_type: CustomProductionFieldType;
+    placeholder: string;
+    options: string[];
+  }>({
+    label: '',
+    field_type: 'text',
+    placeholder: '',
+    options: [],
+  });
+  const [customOptionInput, setCustomOptionInput] = useState('');
+  const [customFieldError, setCustomFieldError] = useState('');
+  const [savingCustomField, setSavingCustomField] = useState(false);
+
   const [catOpen, setCatOpen] = useState(false);
   const [catForm, setCatForm] = useState({ name: '', description: '' });
 
+  const activeUnitOptions = useMemo(() => {
+    const names = units.filter((u) => u.is_active !== 0).map((u) => u.name.trim()).filter(Boolean);
+    const seen = new Set<string>();
+    const opts: Array<{ value: string; label: string }> = [];
+    for (const n of names) {
+      const k = n.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      opts.push({ value: n, label: n });
+    }
+    return opts;
+  }, [units]);
+
+  const productUnitSelectOptions = useMemo(() => {
+    const current = form.unit.trim();
+    if (current && !activeUnitOptions.some((o) => o.value.toLowerCase() === current.toLowerCase())) {
+      return [{ value: current, label: current, sublabel: 'Current value' }, ...activeUnitOptions];
+    }
+    return activeUnitOptions;
+  }, [activeUnitOptions, form.unit]);
+
+  const defaultUnitName = useMemo(() => {
+    const pcs = activeUnitOptions.find((o) => o.value.toLowerCase() === 'pcs');
+    return pcs?.value || activeUnitOptions[0]?.value || 'Pcs';
+  }, [activeUnitOptions]);
+
+  const customFieldByLabel = useMemo(() => {
+    const map = new Map<string, CustomProductionField>();
+    for (const cf of customProductionFields) {
+      map.set(cf.label.toLowerCase(), cf);
+    }
+    return map;
+  }, [customProductionFields]);
+
   async function load() {
     try {
-      const [pRes, cRes, ptRes, gRes, psRes, colRes, finRes] = await Promise.all([
+      const [pRes, cRes, ptRes, gRes, psRes, colRes, finRes, uRes, cfRes] = await Promise.all([
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/products'),
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/product_categories'),
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/paper_types'),
@@ -676,6 +751,8 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/paper_sizes'),
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/printing_colours'),
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/finishing_options'),
+        apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/units'),
+        apiFetch<{ fields: CustomProductionField[] }>('/api/production-fields'),
       ]);
       setProducts(pRes.items);
       setCategories(cRes.items);
@@ -684,6 +761,8 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
       setPaperSizes(psRes.items);
       setColours(colRes.items);
       setFinishings(finRes.items);
+      setUnits(uRes.items || []);
+      setCustomProductionFields(cfRes.fields || []);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to load products', 'error');
     }
@@ -723,8 +802,8 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
       {
         key: 'unit',
         label: 'Default Unit',
-        type: 'text',
-        placeholder: 'e.g. pcs, sheets, books',
+        type: 'select',
+        options: activeUnitOptions.length > 0 ? activeUnitOptions : [{ value: 'Pcs', label: 'Pcs' }],
       },
       {
         key: 'base_rate',
@@ -845,7 +924,7 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
     setEditing(null);
     setForm({
       code: '', name: '', category_id: categories[0] ? String(categories[0].id) : '',
-      description: '', unit: 'pcs', base_rate: '0',
+      description: '', unit: defaultUnitName, base_rate: '0',
       default_paper_type: '', default_gsm: '', default_paper_size: '',
       default_colour: '', default_printing_sides: '', default_finishing: '', is_active: 1,
     });
@@ -854,6 +933,7 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
     setAddFieldOpen(false);
     setAddFieldQuery('');
     setSelectedPredefinedField('');
+    setCustomFieldDialogOpen(false);
     setFormOpen(true);
   }
 
@@ -879,6 +959,7 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
     setAddFieldOpen(false);
     setAddFieldQuery('');
     setSelectedPredefinedField('');
+    setCustomFieldDialogOpen(false);
     setFormOpen(true);
   }
 
@@ -973,7 +1054,96 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
     }
   }
 
-  const anyProductFormOpen = formOpen || catOpen;
+  function openCreateCustomField() {
+    setCustomFieldForm({
+      label: addFieldQuery.trim(),
+      field_type: 'text',
+      placeholder: '',
+      options: [],
+    });
+    setCustomOptionInput('');
+    setCustomFieldError('');
+    setCustomFieldDialogOpen(true);
+  }
+
+  function handleAddCustomOption() {
+    const opt = customOptionInput.trim();
+    if (!opt) return;
+    if (customFieldForm.options.some((o) => o.toLowerCase() === opt.toLowerCase())) {
+      setCustomFieldError('This dropdown option has already been added.');
+      return;
+    }
+    setCustomFieldError('');
+    setCustomFieldForm((prev) => ({ ...prev, options: [...prev.options, opt] }));
+    setCustomOptionInput('');
+  }
+
+  function handleRemoveCustomOption(opt: string) {
+    setCustomFieldForm((prev) => ({
+      ...prev,
+      options: prev.options.filter((o) => o !== opt),
+    }));
+  }
+
+  async function handleSaveCustomField(e: FormEvent) {
+    e.preventDefault();
+    const label = customFieldForm.label.trim();
+    if (!label) {
+      setCustomFieldError('Field name is required.');
+      return;
+    }
+    const lowerLabel = label.toLowerCase();
+    if (PREDEFINED_PRODUCT_FIELDS.some((name) => name.toLowerCase() === lowerLabel)) {
+      setCustomFieldError('A predefined field with this name already exists.');
+      return;
+    }
+    if (customProductionFields.some((cf) => cf.label.toLowerCase() === lowerLabel)) {
+      setCustomFieldError('A custom field with this name already exists.');
+      return;
+    }
+    if (customFieldForm.field_type === 'dropdown' && customFieldForm.options.length === 0) {
+      setCustomFieldError('Please add at least one option for a Dropdown field.');
+      return;
+    }
+
+    setSavingCustomField(true);
+    setCustomFieldError('');
+    try {
+      const res = await apiFetch<{ field: CustomProductionField }>('/api/production-fields', {
+        method: 'POST',
+        body: JSON.stringify({
+          label,
+          field_type: customFieldForm.field_type,
+          placeholder: customFieldForm.placeholder.trim(),
+          options: customFieldForm.field_type === 'dropdown' ? customFieldForm.options : [],
+        }),
+      });
+      setCustomProductionFields((prev) =>
+        [...prev, res.field].sort((a, b) => a.label.localeCompare(b.label))
+      );
+      setActiveProductFields((prev) =>
+        prev.some((f) => f.toLowerCase() === res.field.label.toLowerCase())
+          ? prev
+          : [...prev, res.field.label]
+      );
+      setExtraFields((prev) =>
+        prev.some((f) => f.label.toLowerCase() === res.field.label.toLowerCase())
+          ? prev
+          : [...prev, { label: res.field.label, value: '' }]
+      );
+      setCustomFieldDialogOpen(false);
+      setAddFieldOpen(false);
+      setAddFieldQuery('');
+      setSelectedPredefinedField('');
+      onToast(`Custom field "${res.field.label}" created and added.`, 'success');
+    } catch (err) {
+      setCustomFieldError(err instanceof Error ? err.message : 'Failed to save custom field.');
+    } finally {
+      setSavingCustomField(false);
+    }
+  }
+
+  const anyProductFormOpen = formOpen || catOpen || customFieldDialogOpen;
 
   return (
     <div className="space-y-5 max-w-[1440px] mx-auto">
@@ -1176,7 +1346,15 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Default Unit</label>
-              <input type="text" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+              <SearchableSelect
+                value={form.unit}
+                onChange={(val) => setForm({ ...form, unit: val })}
+                ariaLabel="Default Unit"
+                placeholder={activeUnitOptions.length === 0 ? 'Add units in Settings' : 'Select unit...'}
+                searchPlaceholder="Search units..."
+                emptyMessage="No units found — add units in Settings"
+                options={productUnitSelectOptions}
+              />
             </div>
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Base Rate ({currency})</label>
@@ -1361,8 +1539,9 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
                     );
                   }
 
+                  const customDef = customFieldByLabel.get(fieldLabel.toLowerCase());
                   const extraValue = extraFields.find((f) => f.label === fieldLabel)?.value ?? '';
-                  if (fieldLabel === 'Special Instructions') {
+                  if (fieldLabel === 'Special Instructions' || customDef?.field_type === 'textarea') {
                     return (
                       <div key={fieldLabel} className={colSpanClass}>
                         {renderHeader()}
@@ -1371,14 +1550,48 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
                           rows={2}
                           value={extraValue}
                           onChange={(e) => updateExtraFieldValue(fieldLabel, e.target.value)}
-                          placeholder="Enter special instructions..."
+                          placeholder={customDef?.placeholder || `Enter ${fieldLabel.toLowerCase()}...`}
                           className="w-full px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-lg resize-y"
                         />
                       </div>
                     );
                   }
 
-                  const isNumeric = NUMERIC_PRODUCT_EXTRA_FIELDS.has(fieldLabel);
+                  if (customDef?.field_type === 'dropdown') {
+                    return (
+                      <div key={fieldLabel} className={colSpanClass}>
+                        {renderHeader()}
+                        <SearchableSelect
+                          id={fieldId}
+                          compact
+                          clearable
+                          value={extraValue}
+                          onChange={(val) => updateExtraFieldValue(fieldLabel, val)}
+                          ariaLabel={fieldLabel}
+                          placeholder={customDef.placeholder || `Select ${fieldLabel.toLowerCase()}...`}
+                          searchPlaceholder={`Search ${fieldLabel.toLowerCase()}...`}
+                          options={(customDef.options || []).map((opt) => ({ value: opt, label: opt }))}
+                        />
+                      </div>
+                    );
+                  }
+
+                  if (customDef?.field_type === 'date') {
+                    return (
+                      <div key={fieldLabel} className={colSpanClass}>
+                        {renderHeader()}
+                        <input
+                          id={fieldId}
+                          type="date"
+                          value={extraValue}
+                          onChange={(e) => updateExtraFieldValue(fieldLabel, e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    );
+                  }
+
+                  const isNumeric = NUMERIC_PRODUCT_EXTRA_FIELDS.has(fieldLabel) || customDef?.field_type === 'number';
                   return (
                     <div key={fieldLabel} className={colSpanClass}>
                       {renderHeader()}
@@ -1386,10 +1599,10 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
                         id={fieldId}
                         type={isNumeric ? 'number' : 'text'}
                         min={isNumeric ? 0 : undefined}
-                        step={isNumeric ? '1' : undefined}
+                        step={isNumeric ? 'any' : undefined}
                         value={extraValue}
                         onChange={(e) => updateExtraFieldValue(fieldLabel, e.target.value)}
-                        placeholder={isNumeric ? '0' : `Enter ${fieldLabel.toLowerCase()}...`}
+                        placeholder={customDef?.placeholder || (isNumeric ? '0' : `Enter ${fieldLabel.toLowerCase()}...`)}
                         className="w-full px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-lg"
                       />
                     </div>
@@ -1402,7 +1615,7 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
         </div>
       </FullPageForm>
 
-      {/* Predefined Product Field Picker Dialog (matches Job Order Add Field popup) */}
+      {/* Predefined & Custom Product Field Picker Dialog */}
       <Dialog
         open={addFieldOpen}
         onClose={() => {
@@ -1411,20 +1624,26 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
           setSelectedPredefinedField('');
         }}
         title="Add Product Field"
-        description="Select a predefined printing product field to add to this product."
+        description="Select a predefined or custom field, or create a brand-new reusable field."
         maxWidthClass="max-w-md"
       >
         {(() => {
-          const addedSet = new Set(activeProductFields);
-          const availableFields = PREDEFINED_PRODUCT_FIELDS.filter((name) => !addedSet.has(name));
+          const addedSet = new Set(activeProductFields.map((n) => n.toLowerCase()));
+          const combinedFields: Array<{ name: string; custom?: CustomProductionField }> = [
+            ...PREDEFINED_PRODUCT_FIELDS.map((name) => ({ name })),
+            ...customProductionFields
+              .filter((cf) => !PREDEFINED_PRODUCT_FIELDS.some((p) => p.toLowerCase() === cf.label.toLowerCase()))
+              .map((cf) => ({ name: cf.label, custom: cf })),
+          ];
+          const availableFields = combinedFields.filter((f) => !addedSet.has(f.name.toLowerCase()));
           const q = addFieldQuery.trim().toLowerCase();
           const filteredFields = q
-            ? availableFields.filter((name) => name.toLowerCase().includes(q))
+            ? availableFields.filter((f) => f.name.toLowerCase().includes(q))
             : availableFields;
 
           function handleConfirmAdd(fieldToAdd?: string) {
             const label = fieldToAdd || selectedPredefinedField;
-            if (!label || addedSet.has(label)) return;
+            if (!label || addedSet.has(label.toLowerCase())) return;
             setActiveProductFields((prev) => [...prev, label]);
             if (!STANDARD_PRODUCT_FIELDS.has(label)) {
               setExtraFields((prev) =>
@@ -1438,46 +1657,56 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
 
           return (
             <div className="space-y-3">
-              <div className="relative">
-                <Search
-                  className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  autoFocus
-                  value={addFieldQuery}
-                  onChange={(e) => {
-                    setAddFieldQuery(e.target.value);
-                    setSelectedPredefinedField('');
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      if (selectedPredefinedField) {
-                        handleConfirmAdd(selectedPredefinedField);
-                      } else if (filteredFields.length === 1) {
-                        handleConfirmAdd(filteredFields[0]);
-                      }
-                    }
-                  }}
-                  placeholder="Search product fields..."
-                  aria-label="Search predefined product fields"
-                  className="w-full pl-9 pr-8 py-2 text-[13px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
-                />
-                {addFieldQuery && (
-                  <button
-                    type="button"
-                    aria-label="Clear field search"
-                    onClick={() => {
-                      setAddFieldQuery('');
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search
+                    className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={addFieldQuery}
+                    onChange={(e) => {
+                      setAddFieldQuery(e.target.value);
                       setSelectedPredefinedField('');
                     }}
-                    className="p-1 text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                )}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (selectedPredefinedField) {
+                          handleConfirmAdd(selectedPredefinedField);
+                        } else if (filteredFields.length === 1) {
+                          handleConfirmAdd(filteredFields[0].name);
+                        }
+                      }
+                    }}
+                    placeholder="Search product fields..."
+                    aria-label="Search predefined product fields"
+                    className="w-full pl-9 pr-8 py-2 text-[13px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
+                  />
+                  {addFieldQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear field search"
+                      onClick={() => {
+                        setAddFieldQuery('');
+                        setSelectedPredefinedField('');
+                      }}
+                      className="p-1 text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={openCreateCustomField}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-[12.5px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Create New
+                </button>
               </div>
 
               <div
@@ -1487,30 +1716,45 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
               >
                 {availableFields.length === 0 ? (
                   <div className="px-4 py-6 text-center text-[13px] text-slate-500">
-                    All predefined fields have been added.
+                    All available fields have been added. Click <strong>Create New</strong> to add a custom field.
                   </div>
                 ) : filteredFields.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-[13px] text-slate-500">
-                    No matching fields found.
+                  <div className="px-4 py-6 text-center text-[13px] text-slate-500 space-y-2">
+                    <div>No matching fields found.</div>
+                    <button
+                      type="button"
+                      onClick={openCreateCustomField}
+                      className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      Create &ldquo;{addFieldQuery.trim()}&rdquo;
+                    </button>
                   </div>
                 ) : (
-                  filteredFields.map((fieldName) => {
-                    const isSelected = selectedPredefinedField === fieldName;
+                  filteredFields.map((entry) => {
+                    const isSelected = selectedPredefinedField === entry.name;
                     return (
                       <button
-                        key={fieldName}
+                        key={entry.name}
                         type="button"
                         role="option"
                         aria-selected={isSelected}
-                        onClick={() => setSelectedPredefinedField(fieldName)}
-                        onDoubleClick={() => handleConfirmAdd(fieldName)}
+                        onClick={() => setSelectedPredefinedField(entry.name)}
+                        onDoubleClick={() => handleConfirmAdd(entry.name)}
                         className={`w-full text-left px-3.5 py-2.5 text-[13px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                           isSelected
                             ? 'bg-blue-50 text-[#1D4ED8] font-medium'
                             : 'text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <span>{fieldName}</span>
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="truncate">{entry.name}</span>
+                          {entry.custom && (
+                            <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
+                              Custom · {CUSTOM_FIELD_TYPE_LABELS[entry.custom.field_type]}
+                            </span>
+                          )}
+                        </div>
                         {isSelected && <Check className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />}
                       </button>
                     );
@@ -1543,6 +1787,141 @@ export function ProductsView({ settings, onToast }: ModuleProps) {
           );
         })()}
       </Dialog>
+
+      {/* Create New Reusable Custom Field Form (shared with Job Orders via /api/production-fields) */}
+      <FullPageForm
+        open={customFieldDialogOpen}
+        onClose={() => {
+          setCustomFieldDialogOpen(false);
+          setCustomFieldError('');
+        }}
+        title="Create New Field"
+        description="Save a new reusable field to the Production Fields library and add it to this product."
+        backLabel="Back to Product"
+        submitLabel="Create & Add"
+        saving={savingCustomField}
+        onSubmit={handleSaveCustomField}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-3.5">
+          {customFieldError && (
+            <div className="px-3 py-2 text-[12.5px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg">
+              {customFieldError}
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="product-custom-field-label" className="block text-[12.5px] font-medium text-slate-700 mb-1">
+              Field Name / Label *
+            </label>
+            <input
+              id="product-custom-field-label"
+              type="text"
+              autoFocus
+              required
+              maxLength={80}
+              value={customFieldForm.label}
+              onChange={(e) => {
+                setCustomFieldError('');
+                setCustomFieldForm((prev) => ({ ...prev, label: e.target.value }));
+              }}
+              placeholder="e.g. Artwork Reference, Corner Radius..."
+              className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[12.5px] font-medium text-slate-700 mb-1">
+              Field Type *
+            </label>
+            <SearchableSelect
+              value={customFieldForm.field_type}
+              onChange={(val) => {
+                setCustomFieldError('');
+                setCustomFieldForm((prev) => ({
+                  ...prev,
+                  field_type: (val || 'text') as CustomProductionFieldType,
+                }));
+              }}
+              ariaLabel="Custom field type"
+              searchPlaceholder="Search field types..."
+              options={CUSTOM_FIELD_TYPE_OPTIONS}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="product-custom-field-placeholder" className="block text-[12.5px] font-medium text-slate-700 mb-1">
+              Placeholder <span className="text-slate-400 font-normal">(optional)</span>
+            </label>
+            <input
+              id="product-custom-field-placeholder"
+              type="text"
+              maxLength={160}
+              value={customFieldForm.placeholder}
+              onChange={(e) => setCustomFieldForm((prev) => ({ ...prev, placeholder: e.target.value }))}
+              placeholder="e.g. Enter value..."
+              className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
+            />
+          </div>
+
+          {customFieldForm.field_type === 'dropdown' && (
+            <div className="space-y-2 pt-1 border-t border-slate-100">
+              <label htmlFor="product-custom-field-option-input" className="block text-[12.5px] font-medium text-slate-700">
+                Dropdown Options *
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="product-custom-field-option-input"
+                  type="text"
+                  maxLength={120}
+                  value={customOptionInput}
+                  onChange={(e) => {
+                    setCustomFieldError('');
+                    setCustomOptionInput(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomOption();
+                    }
+                  }}
+                  placeholder="Type an option and press Add..."
+                  className="flex-1 px-3 py-1.5 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomOption}
+                  className="px-3 py-1.5 text-[12.5px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer shrink-0"
+                >
+                  Add Option
+                </button>
+              </div>
+              {customFieldForm.options.length > 0 ? (
+                <div className="max-h-36 overflow-y-auto erp-scroll border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white">
+                  {customFieldForm.options.map((opt) => (
+                    <div
+                      key={opt}
+                      className="flex items-center justify-between gap-2 px-3 py-1.5 text-[12.5px] text-slate-700"
+                    >
+                      <span className="truncate">{opt}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove option ${opt}`}
+                        onClick={() => handleRemoveCustomOption(opt)}
+                        className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11.5px] text-slate-500">No options added yet.</p>
+              )}
+            </div>
+          )}
+        </div>
+      </FullPageForm>
 
       <FullPageForm
         open={catOpen}

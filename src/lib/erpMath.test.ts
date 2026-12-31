@@ -42,6 +42,8 @@ test('calculatePendingBalance includes opening balance, invoices, adjustments, a
   assert.equal(calculatePendingBalance(0, 100000, 100000), 0);
   assert.equal(calculateProfit(472000, 124500), 347500);
   assert.equal(calculateProfit(80000, 120000), -40000);
+  assert.equal(calculateProfit(24000, 5000, 6000), 13000);
+  assert.equal(calculateProfit(10000, 5000, 8000), -3000);
 });
 
 test('deriveInvoiceStatus resolves Unpaid, Partially Paid, Paid, and Cancelled correctly', () => {

@@ -387,7 +387,7 @@ function createEmptyItem(defaultUnit = 'Pcs'): JobOrderItem {
     product_id: null,
     product_category: '',
     product_name: '',
-    quantity: 1000,
+    quantity: 1,
     custom_width: '',
     custom_height: '',
     unit: defaultUnit,

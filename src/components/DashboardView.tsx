@@ -332,7 +332,7 @@ export function DashboardView({
       value: restricted ? 'Restricted' : formatCurrency(kpis.monthly_profit, currency),
       hint: restricted
         ? 'Hidden for your role'
-        : 'This month sales minus expenses',
+        : 'Sales − Purchases − Expenses',
       icon: BarChart3,
       accent: restricted
         ? 'text-slate-400'
@@ -403,7 +403,7 @@ export function DashboardView({
       sub: restricted
         ? 'Hidden for your role'
         : kpis.monthly_profit >= 0
-          ? 'Sales minus expenses'
+          ? 'Sales − Purchases − Expenses'
           : 'Net monthly deficit',
       onClick: () => (restricted ? onNavigate('job-orders') : onNavigate('reports')),
     },
@@ -640,10 +640,10 @@ export function DashboardView({
               <div className="mb-4 flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100">
-                    Sales, Expenses &amp; Profit
+                    Sales, Purchases, Expenses &amp; Profit
                   </h3>
                   <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    6-month performance comparing invoiced sales, expenses, and net profit
+                    6-month performance comparing invoiced sales, supplier purchases, expenses, and net profit
                   </p>
                 </div>
               </div>
@@ -672,8 +672,9 @@ export function DashboardView({
                       contentStyle={tooltipStyle}
                     />
                     <Legend wrapperStyle={{ fontSize: 12, color: tickColor }} />
-                    <Bar dataKey="sales" name="Sales" fill="#1D4ED8" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                    <Bar dataKey="expenses" name="Expenses" fill={isDark ? '#64748B' : '#1E293B'} radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    <Bar dataKey="sales" name="Sales" fill="#1D4ED8" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                    <Bar dataKey="purchases" name="Purchases" fill="#F59E0B" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                    <Bar dataKey="expenses" name="Expenses" fill={isDark ? '#64748B' : '#1E293B'} radius={[4, 4, 0, 0]} maxBarSize={24} />
                     <Line
                       type="monotone"
                       dataKey="profit"

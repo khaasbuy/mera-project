@@ -843,10 +843,15 @@ export function SuppliersAndPurchasesView({
     onToast(`Exported ${rows.length} selected supplier(s) to Excel.`, 'success');
   }
   const [units, setUnits] = useState<MasterDataRecord[]>([]);
+  const [supplierCategories, setSupplierCategories] = useState<MasterDataRecord[]>([]);
   const [allProducts, setAllProducts] = useState<MasterDataRecord[]>([]);
   const activeUnitNames = useMemo(
     () => units.filter((u) => u.is_active !== 0).map((u) => u.name),
     [units]
+  );
+  const activeSupplierCategories = useMemo(
+    () => supplierCategories.filter((c) => c.is_active !== 0),
+    [supplierCategories]
   );
   const activeMasterProducts = useMemo(
     () => allProducts.filter((p) => p.is_active !== 0),
@@ -854,8 +859,12 @@ export function SuppliersAndPurchasesView({
   );
   const defaultUnitName = useMemo(() => {
     const pcsMatch = activeUnitNames.find((u) => u.toLowerCase() === 'pcs');
-    return pcsMatch || activeUnitNames[0] || '';
+    return pcsMatch || activeUnitNames[0] || 'Pcs';
   }, [activeUnitNames]);
+  const defaultSupplierCategoryName = useMemo(
+    () => activeSupplierCategories[0]?.name || 'Paper & Board',
+    [activeSupplierCategories]
+  );
 
   const [supSearch, setSupSearch] = useState('');
   const [supPayStatus, setSupPayStatus] = useState('all');
@@ -891,6 +900,7 @@ export function SuppliersAndPurchasesView({
   const createBlankPurchaseRow = (defaultUnit = defaultUnitName) => ({
     rowKey: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     product_id: null as number | null,
+    supplier_catalog_id: null as number | null,
     item_name: '',
     quantity: '1',
     unit: defaultUnit,
@@ -932,6 +942,31 @@ export function SuppliersAndPurchasesView({
   const [poSupplierProductsLoading, setPoSupplierProductsLoading] = useState(false);
   const [poSupplierProductsSupplierId, setPoSupplierProductsSupplierId] = useState('');
 
+  // Shared Create / Edit Supplier Master Product modal (saves straight into Settings -> Master Data -> Supplier Products)
+  const [smpOpen, setSmpOpen] = useState(false);
+  const [smpSaving, setSmpSaving] = useState(false);
+  const [smpEditingId, setSmpEditingId] = useState<number | null>(null);
+  const [smpContext, setSmpContext] = useState<{ supplierId: number | null; rowKey?: string; source: 'supplier' | 'purchase' }>({
+    supplierId: null,
+    source: 'supplier',
+  });
+  const [smpForm, setSmpForm] = useState({
+    code: '',
+    name: '',
+    category_id: '',
+    unit: 'Pcs',
+    base_rate: '',
+    supplier_sku: '',
+    description: '',
+    is_active: '1',
+  });
+
+  // Quick Create Supplier Category modal (saves straight into Settings -> Master Data -> Supplier Categories)
+  const [supCatOpen, setSupCatOpen] = useState(false);
+  const [supCatSaving, setSupCatSaving] = useState(false);
+  const [supCatTarget, setSupCatTarget] = useState<'supplier' | 'product'>('supplier');
+  const [supCatForm, setSupCatForm] = useState({ name: '', description: '' });
+
   // Edit / View Purchase payment history & Add Payment dialog state
   const [editingPurchasePayments, setEditingPurchasePayments] = useState<SupplierPayment[]>([]);
   const [editingPaymentsLoading, setEditingPaymentsLoading] = useState(false);
@@ -972,19 +1007,21 @@ export function SuppliersAndPurchasesView({
     if (poFromDate) poParams.set('from', poFromDate);
     if (poToDate) poParams.set('to', poToDate);
 
-    const [allSRes, sRes, pRes, mRes, uRes, prodRes] = await Promise.all([
+    const [allSRes, sRes, pRes, mRes, uRes, catRes, prodRes] = await Promise.all([
       apiFetch<{ suppliers: Supplier[] }>('/api/suppliers'),
       apiFetch<{ suppliers: Supplier[] }>(`/api/suppliers?${supParams.toString()}`),
       apiFetch<{ purchases: Purchase[] }>(`/api/purchases?${poParams.toString()}`),
       apiFetch<{ methods: PaymentMethodConfig[] }>('/api/payment-methods'),
       apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/units'),
-      apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/products'),
+      apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/supplier_categories'),
+      apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/supplier_products'),
     ]);
     setAllSuppliers(allSRes.suppliers);
     setSuppliers(sRes.suppliers);
     setPurchases(pRes.purchases);
     setMethods(mRes.methods.filter((m) => m.is_active !== 0));
     setUnits(uRes.items || []);
+    setSupplierCategories(catRes.items || []);
     setAllProducts(prodRes.items || []);
     if (allSRes.suppliers.length > 0 && !poForm.supplier_id) {
       setPoForm((p) => ({ ...p, supplier_id: String(allSRes.suppliers[0].id) }));
@@ -999,7 +1036,7 @@ export function SuppliersAndPurchasesView({
 
   function openAddSupplier() {
     setEditingSupplier(null);
-    setSupForm({ name: '', company_name: '', phone: '', category: 'Paper & Board', address: '', opening_balance: '0', notes: '', is_active: 1 });
+    setSupForm({ name: '', company_name: '', phone: '', category: defaultSupplierCategoryName, address: '', opening_balance: '0', notes: '', is_active: 1 });
     setSupModal(true);
   }
 
@@ -1009,7 +1046,7 @@ export function SuppliersAndPurchasesView({
       name: s.name,
       company_name: s.company_name || '',
       phone: s.phone || '',
-      category: s.category || 'Paper & Board',
+      category: s.category || defaultSupplierCategoryName,
       address: s.address || '',
       opening_balance: String(s.opening_balance ?? 0),
       notes: s.notes || '',
@@ -1097,13 +1134,15 @@ export function SuppliersAndPurchasesView({
     setSupProductsOpen(true);
     setSupProductsLoading(true);
     try {
-      const [spRes, uRes, prodRes] = await Promise.all([
+      const [spRes, uRes, catRes, prodRes] = await Promise.all([
         apiFetch<{ products: SupplierProduct[] }>(`/api/suppliers/${s.id}/products`),
         apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/units'),
-        apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/products'),
+        apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/supplier_categories'),
+        apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/supplier_products'),
       ]);
       setSupAssignedProducts(spRes.products || []);
       setUnits(uRes.items || []);
+      setSupplierCategories(catRes.items || []);
       setAllProducts(prodRes.items || []);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to load supplier products', 'error');
@@ -1149,7 +1188,7 @@ export function SuppliersAndPurchasesView({
   async function handleSaveSupplierProduct() {
     if (!supProductsTarget || savingSp) return;
     if (!editingSp && !spForm.product_id) {
-      onToast('Please select a product from Product Master.', 'error');
+      onToast('Please select a supplier product or click "+ New Product".', 'error');
       return;
     }
     const parsedCost = spForm.default_unit_cost.trim() === '' ? null : Number(spForm.default_unit_cost);
@@ -1215,21 +1254,189 @@ export function SuppliersAndPurchasesView({
     }
   }
 
+  function openCreateSupplierMasterProduct(source: 'supplier' | 'purchase', supplierId: number | null, rowKey?: string) {
+    setSmpEditingId(null);
+    setSmpContext({ supplierId, rowKey, source });
+    const supplierRecord = supplierId ? allSuppliers.find((s) => s.id === supplierId) : null;
+    const matchedCat = supplierRecord?.category
+      ? activeSupplierCategories.find((c) => c.name.toLowerCase() === supplierRecord.category.toLowerCase())
+      : activeSupplierCategories[0];
+    setSmpForm({
+      code: '',
+      name: '',
+      category_id: matchedCat ? String(matchedCat.id) : '',
+      unit: defaultUnitName,
+      base_rate: '',
+      supplier_sku: '',
+      description: '',
+      is_active: '1',
+    });
+    setSmpOpen(true);
+  }
+
+  function openEditSupplierMasterProduct(sp: SupplierProduct, source: 'supplier' | 'purchase', supplierId: number | null, rowKey?: string) {
+    const catalogId = Number(sp.catalog_product_id || sp.product_id);
+    const masterRow = allProducts.find((p) => p.id === catalogId);
+    setSmpEditingId(catalogId);
+    setSmpContext({ supplierId, rowKey, source });
+    setSmpForm({
+      code: masterRow?.code || sp.product_code || '',
+      name: masterRow?.name || sp.product_name || '',
+      category_id: masterRow?.category_id ? String(masterRow.category_id) : sp.category_id ? String(sp.category_id) : '',
+      unit: masterRow?.unit || sp.effective_unit || sp.product_unit || defaultUnitName,
+      base_rate: String(masterRow?.base_rate ?? sp.effective_unit_cost ?? sp.product_base_rate ?? 0),
+      supplier_sku: sp.supplier_sku || '',
+      description: masterRow?.description || sp.product_description || '',
+      is_active: String(masterRow?.is_active ?? sp.product_is_active ?? 1),
+    });
+    setSmpOpen(true);
+  }
+
+  async function handleSaveSupplierMasterProduct(e: FormEvent) {
+    e.preventDefault();
+    if (smpSaving) return;
+    if (!smpForm.name.trim()) {
+      onToast('Product name is required.', 'error');
+      return;
+    }
+    setSmpSaving(true);
+    try {
+      const payload = {
+        code: smpForm.code.trim(),
+        name: smpForm.name.trim(),
+        category_id: smpForm.category_id ? Number(smpForm.category_id) : null,
+        unit: smpForm.unit.trim() || defaultUnitName || 'Pcs',
+        base_rate: smpForm.base_rate.trim() === '' ? 0 : Math.max(0, Number(smpForm.base_rate) || 0),
+        description: smpForm.description.trim(),
+        is_active: Number(smpForm.is_active),
+        supplier_id: smpContext.supplierId ?? null,
+        supplier_sku: smpForm.supplier_sku.trim(),
+        assign_to_supplier: Boolean(smpContext.supplierId) && smpEditingId === null,
+      };
+      const res = smpEditingId
+        ? await apiFetch<{ product: MasterDataRecord; supplier_product: SupplierProduct | null }>(
+            `/api/supplier-master/products/${smpEditingId}`,
+            { method: 'PUT', body: JSON.stringify(payload) }
+          )
+        : await apiFetch<{ product: MasterDataRecord; supplier_product: SupplierProduct | null }>(
+            '/api/supplier-master/products',
+            { method: 'POST', body: JSON.stringify(payload) }
+          );
+
+      const savedProd = res.product;
+      setAllProducts((prev) => {
+        const exists = prev.some((p) => p.id === savedProd.id);
+        return exists ? prev.map((p) => (p.id === savedProd.id ? savedProd : p)) : [savedProd, ...prev];
+      });
+
+      if (smpContext.supplierId) {
+        if (smpContext.source === 'supplier' && supProductsTarget?.id === smpContext.supplierId) {
+          await refreshSupplierProducts(smpContext.supplierId);
+        }
+        const refreshed = await loadPurchaseSupplierProducts(String(smpContext.supplierId));
+        if (smpContext.source === 'purchase') {
+          const targetSp = refreshed.find((sp) => Number(sp.catalog_product_id || sp.product_id) === Number(savedProd.id)) || res.supplier_product;
+          if (targetSp) {
+            const autoUnit = targetSp.effective_unit || targetSp.default_unit || savedProd.unit || defaultUnitName;
+            const autoCost = String(targetSp.effective_unit_cost ?? savedProd.base_rate ?? '');
+            const targetKey = smpContext.rowKey;
+            setPoForm((prev) => {
+              const items = [...prev.items];
+              const idx = targetKey
+                ? items.findIndex((it) => it.rowKey === targetKey)
+                : items.findIndex((it) => !it.supplier_catalog_id && !it.item_name.trim());
+              if (idx >= 0) {
+                items[idx] = {
+                  ...items[idx],
+                  product_id: null,
+                  supplier_catalog_id: Number(savedProd.id),
+                  item_name: savedProd.name,
+                  unit: autoUnit,
+                  unit_cost: autoCost,
+                };
+              } else if (!smpEditingId) {
+                items.push({
+                  ...createBlankPurchaseRow(autoUnit),
+                  supplier_catalog_id: Number(savedProd.id),
+                  item_name: savedProd.name,
+                  unit: autoUnit,
+                  unit_cost: autoCost,
+                });
+              }
+              return { ...prev, items };
+            });
+          }
+        }
+      }
+
+      onToast(
+        smpEditingId
+          ? 'Supplier product updated in Settings Master Data.'
+          : 'New supplier product saved to Settings Master Data.',
+        'success'
+      );
+      setSmpOpen(false);
+      await loadAll();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to save supplier product', 'error');
+    } finally {
+      setSmpSaving(false);
+    }
+  }
+
+  function openQuickAddSupplierCategory(target: 'supplier' | 'product') {
+    setSupCatTarget(target);
+    setSupCatForm({ name: '', description: '' });
+    setSupCatOpen(true);
+  }
+
+  async function handleSaveQuickSupplierCategory(e: FormEvent) {
+    e.preventDefault();
+    if (supCatSaving || !supCatForm.name.trim()) return;
+    setSupCatSaving(true);
+    try {
+      const res = await apiFetch<{ category: MasterDataRecord }>('/api/supplier-master/categories', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: supCatForm.name.trim(),
+          description: supCatForm.description.trim(),
+          is_active: 1,
+        }),
+      });
+      const created = res.category;
+      setSupplierCategories((prev) =>
+        [...prev, created].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+      );
+      if (supCatTarget === 'supplier') {
+        setSupForm((prev) => ({ ...prev, category: created.name }));
+      } else {
+        setSmpForm((prev) => ({ ...prev, category_id: String(created.id) }));
+      }
+      setSupCatOpen(false);
+      onToast(`Category "${created.name}" saved to Settings Master Data.`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to create supplier category', 'error');
+    } finally {
+      setSupCatSaving(false);
+    }
+  }
+
   async function handlePurchaseSupplierChange(nextSupplierId: string) {
     setPoForm((prev) => ({ ...prev, supplier_id: nextSupplierId }));
     const assigned = await loadPurchaseSupplierProducts(nextSupplierId);
-    const allowedIds = new Set(assigned.map((p) => Number(p.product_id)));
+    const allowedIds = new Set(assigned.map((p) => Number(p.catalog_product_id || p.product_id)));
     let clearedCount = 0;
     setPoForm((prev) => {
       if (prev.supplier_id !== nextSupplierId) return prev;
       const nextItems = prev.items.map((row) => {
-        const hasSelection = Boolean(row.product_id) || Boolean(row.item_name.trim());
+        const hasSelection = Boolean(row.supplier_catalog_id) || Boolean(row.item_name.trim());
         if (!hasSelection) return row;
-        if (row.product_id && allowedIds.has(Number(row.product_id))) return row;
+        if (row.supplier_catalog_id && allowedIds.has(Number(row.supplier_catalog_id))) return row;
         clearedCount += 1;
         return {
           ...row,
           product_id: null,
+          supplier_catalog_id: null,
           item_name: '',
           unit: defaultUnitName,
           unit_cost: '',
@@ -1247,12 +1454,12 @@ export function SuppliersAndPurchasesView({
       setPoForm((prev) => ({
         ...prev,
         items: prev.items.map((row) =>
-          row.rowKey === rowKey ? { ...row, product_id: null, item_name: '', unit_cost: '' } : row
+          row.rowKey === rowKey ? { ...row, product_id: null, supplier_catalog_id: null, item_name: '', unit_cost: '' } : row
         ),
       }));
       return;
     }
-    const found = poSupplierProducts.find((sp) => String(sp.product_id) === productIdStr);
+    const found = poSupplierProducts.find((sp) => String(sp.catalog_product_id || sp.product_id) === productIdStr);
     if (!found) return;
     const autoUnit = found.effective_unit || found.default_unit || found.product_unit || defaultUnitName;
     const autoCost =
@@ -1265,7 +1472,8 @@ export function SuppliersAndPurchasesView({
         row.rowKey === rowKey
           ? {
               ...row,
-              product_id: Number(found.product_id),
+              product_id: null,
+              supplier_catalog_id: Number(found.catalog_product_id || found.product_id),
               item_name: found.product_name || '',
               unit: autoUnit,
               unit_cost: autoCost,
@@ -1312,6 +1520,7 @@ export function SuppliersAndPurchasesView({
       items: items.map((it, idx) => ({
         rowKey: `${pu.id}-${it.id ?? idx}-${Math.random().toString(36).slice(2, 6)}`,
         product_id: it.product_id !== undefined && it.product_id !== null ? Number(it.product_id) : null,
+        supplier_catalog_id: it.supplier_catalog_id !== undefined && it.supplier_catalog_id !== null ? Number(it.supplier_catalog_id) : null,
         item_name: it.item_name,
         quantity: String(it.quantity),
         unit: it.unit || '',
@@ -1481,6 +1690,7 @@ export function SuppliersAndPurchasesView({
 
     const cleanedItems = poForm.items.map((row) => ({
       product_id: row.product_id ?? null,
+      supplier_catalog_id: row.supplier_catalog_id ?? null,
       item_name: row.item_name.trim(),
       quantity: Number(row.quantity),
       unit: row.unit.trim(),
@@ -1944,8 +2154,30 @@ export function SuppliersAndPurchasesView({
                 <input type="text" value={supForm.phone} onChange={(e) => setSupForm({ ...supForm, phone: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
               </div>
               <div>
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Category</label>
-                <input type="text" value={supForm.category} onChange={(e) => setSupForm({ ...supForm, category: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg" />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[12.5px] font-medium text-slate-700">Category</label>
+                  <button
+                    type="button"
+                    onClick={() => openQuickAddSupplierCategory('supplier')}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> New Category
+                  </button>
+                </div>
+                <SearchableSelect
+                  value={supForm.category}
+                  onChange={(val) => setSupForm({ ...supForm, category: val })}
+                  ariaLabel="Supplier category"
+                  placeholder="Search supplier category..."
+                  searchPlaceholder="Search categories..."
+                  emptyMessage="No categories — click New Category"
+                  options={[
+                    ...(supForm.category && !activeSupplierCategories.some((c) => c.name === supForm.category)
+                      ? [{ value: supForm.category, label: `${supForm.category} (current)` }]
+                      : []),
+                    ...activeSupplierCategories.map((c) => ({ value: c.name, label: c.name })),
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Opening Balance ({currency})</label>
@@ -2230,13 +2462,13 @@ export function SuppliersAndPurchasesView({
             resetSupplierProductForm();
           }}
           title={supProductsTarget ? `${supProductsTarget.company_name || supProductsTarget.name} — Supplier Products` : 'Supplier Products'}
-          description="Assign products from Product Master exclusively for this supplier. Only assigned products appear in Purchase item lines for this supplier."
+          description="Assign products from Settings → Supplier Products for this supplier. Any new or edited product saves directly into Settings Master Data."
           backLabel="Back to Suppliers"
           hideFooter
           maxWidthClass="max-w-[1280px]"
         >
           {supProductsTarget && (() => {
-            const assignedProductIds = new Set(supAssignedProducts.map((sp) => Number(sp.product_id)));
+            const assignedProductIds = new Set(supAssignedProducts.map((sp) => Number(sp.catalog_product_id || sp.product_id)));
             const availableProducts = activeMasterProducts.filter((p) => !assignedProductIds.has(Number(p.id)));
             const unitOptions = activeUnitNames.map((u) => ({ value: u, label: u }));
             const editUnitValue = spForm.default_unit;
@@ -2255,12 +2487,19 @@ export function SuppliersAndPurchasesView({
                     <span className="mx-2 text-slate-300">|</span>
                     <span className="text-slate-600">{supAssignedProducts.filter((p) => p.is_active === 1).length} active product(s) assigned</span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => openCreateSupplierMasterProduct('supplier', supProductsTarget.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[12.5px] font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> New Supplier Product
+                  </button>
                 </div>
 
                 {/* Add / Edit Supplier Product Card */}
                 <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
                   <div className="text-[13px] font-semibold text-slate-800">
-                    {editingSp ? `Edit Assignment — ${editingSp.product_name}` : 'Assign Product to Supplier'}
+                    {editingSp ? `Edit Assignment — ${editingSp.product_name}` : 'Assign Product from Settings → Supplier Products'}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
                     <div className="lg:col-span-4">
@@ -2284,10 +2523,10 @@ export function SuppliersAndPurchasesView({
                                   : prev.default_unit_cost,
                             }));
                           }}
-                          ariaLabel="Select product to assign"
-                          placeholder={availableProducts.length === 0 ? 'All active products assigned' : 'Search Product Master...'}
+                          ariaLabel="Select supplier product to assign"
+                          placeholder={availableProducts.length === 0 ? 'Click "+ New Supplier Product" above' : 'Search Supplier Products...'}
                           searchPlaceholder="Search product name..."
-                          emptyMessage="No unassigned products found"
+                          emptyMessage="No unassigned products — click New Supplier Product"
                           options={availableProducts.map((p) => ({
                             value: String(p.id),
                             label: p.name,
@@ -2421,8 +2660,17 @@ export function SuppliersAndPurchasesView({
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
+                                  onClick={() => openEditSupplierMasterProduct(sp, 'supplier', supProductsTarget.id)}
+                                  title="Edit product in Settings Master Data"
+                                  aria-label={`Edit master product ${sp.product_name}`}
+                                  className="p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer"
+                                >
+                                  <Package className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => startEditSupplierProduct(sp)}
-                                  title="Edit supplier product"
+                                  title="Edit supplier SKU & price"
                                   aria-label={`Edit ${sp.product_name}`}
                                   className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
                                 >
@@ -2458,13 +2706,178 @@ export function SuppliersAndPurchasesView({
           description={deleteSpTarget ? deleteSpTarget.product_name : undefined}
           message={
             deleteSpTarget
-              ? `Remove "${deleteSpTarget.product_name}" from ${supProductsTarget?.company_name || supProductsTarget?.name}? The product remains in Product Master and existing purchase history is preserved.`
+              ? `Remove "${deleteSpTarget.product_name}" from ${supProductsTarget?.company_name || supProductsTarget?.name}? The product remains in Settings → Supplier Products and existing purchase history is preserved.`
               : ''
           }
           confirmLabel="Remove"
           tone="danger"
           loading={deletingSp}
         />
+
+        <Dialog
+          open={smpOpen}
+          onClose={() => !smpSaving && setSmpOpen(false)}
+          title={smpEditingId ? 'Edit Supplier Product' : 'New Supplier Product'}
+          description="Saves directly into Settings → Master Data Tables → Supplier Products."
+        >
+          <form onSubmit={handleSaveSupplierMasterProduct} className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Product Name *</label>
+                <input
+                  required
+                  type="text"
+                  value={smpForm.name}
+                  onChange={(e) => setSmpForm({ ...smpForm, name: e.target.value })}
+                  placeholder="e.g. Art Card 300 GSM"
+                  className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Code</label>
+                <input
+                  type="text"
+                  value={smpForm.code}
+                  onChange={(e) => setSmpForm({ ...smpForm, code: e.target.value })}
+                  placeholder="Auto (e.g. SPR-001)"
+                  className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[12.5px] font-medium text-slate-700">Supplier Category</label>
+                  <button
+                    type="button"
+                    onClick={() => openQuickAddSupplierCategory('product')}
+                    className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold text-[#1D4ED8] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> New
+                  </button>
+                </div>
+                <SearchableSelect
+                  value={smpForm.category_id}
+                  onChange={(val) => setSmpForm({ ...smpForm, category_id: val })}
+                  ariaLabel="Supplier product category"
+                  placeholder="Select category"
+                  searchPlaceholder="Search categories..."
+                  clearable
+                  options={activeSupplierCategories.map((c) => ({ value: String(c.id), label: c.name }))}
+                />
+              </div>
+              <div>
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Default Unit *</label>
+                <SearchableSelect
+                  value={smpForm.unit}
+                  onChange={(val) => setSmpForm({ ...smpForm, unit: val })}
+                  ariaLabel="Supplier product default unit"
+                  placeholder="Select unit"
+                  searchPlaceholder="Search units..."
+                  options={[
+                    ...(smpForm.unit && !activeUnitNames.includes(smpForm.unit)
+                      ? [{ value: smpForm.unit, label: `${smpForm.unit} (current)` }]
+                      : []),
+                    ...activeUnitNames.map((u) => ({ value: u, label: u })),
+                  ]}
+                />
+              </div>
+              <div>
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Default Purchase Price ({currency})</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={smpForm.base_rate}
+                  onChange={(e) => setSmpForm({ ...smpForm, base_rate: e.target.value })}
+                  placeholder="0.00"
+                  className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Supplier SKU</label>
+                <input
+                  type="text"
+                  value={smpForm.supplier_sku}
+                  onChange={(e) => setSmpForm({ ...smpForm, supplier_sku: e.target.value })}
+                  placeholder="Optional code"
+                  className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Description / Notes</label>
+              <input
+                type="text"
+                value={smpForm.description}
+                onChange={(e) => setSmpForm({ ...smpForm, description: e.target.value })}
+                placeholder="Optional specs or packing details"
+                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSmpOpen(false)}
+                className="px-3.5 py-2 text-[13px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={smpSaving}
+                className="px-4 py-2 text-[13px] font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg disabled:opacity-50 cursor-pointer"
+              >
+                {smpSaving ? 'Saving...' : smpEditingId ? 'Update Product' : 'Save & Assign'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+
+        <Dialog
+          open={supCatOpen}
+          onClose={() => !supCatSaving && setSupCatOpen(false)}
+          title="New Supplier Category"
+          description="Saves directly into Settings → Master Data Tables → Supplier Categories."
+        >
+          <form onSubmit={handleSaveQuickSupplierCategory} className="space-y-3.5">
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Category Name *</label>
+              <input
+                required
+                type="text"
+                value={supCatForm.name}
+                onChange={(e) => setSupCatForm({ ...supCatForm, name: e.target.value })}
+                placeholder="e.g. Paper & Board"
+                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Description</label>
+              <input
+                type="text"
+                value={supCatForm.description}
+                onChange={(e) => setSupCatForm({ ...supCatForm, description: e.target.value })}
+                placeholder="Optional note"
+                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSupCatOpen(false)}
+                className="px-3.5 py-2 text-[13px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={supCatSaving}
+                className="px-4 py-2 text-[13px] font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg disabled:opacity-50 cursor-pointer"
+              >
+                {supCatSaving ? 'Saving...' : 'Save Category'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
       </div>
     );
   }
@@ -2911,23 +3324,42 @@ export function SuppliersAndPurchasesView({
             !poSupplierProductsLoading &&
             poSupplierProductsSupplierId === poForm.supplier_id &&
             poSupplierProducts.length === 0 && (
-              <div className="px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[12.5px]">
-                No products are assigned to this supplier yet. Go to <strong>Suppliers → Products</strong> to assign products before creating a purchase order.
+              <div className="px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[12.5px] flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  No supplier products assigned yet. Click <strong>+ New Product</strong> to add one directly into Settings → Supplier Products.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openCreateSupplierMasterProduct('purchase', Number(poForm.supplier_id))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> New Product
+                </button>
               </div>
             )}
 
           <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-3.5 py-2.5 bg-slate-50 border-b border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 border-b border-slate-200">
               <div className="text-[12.5px] font-semibold text-slate-800">
                 Purchase Items <span className="text-slate-500 font-normal">({poForm.items.length})</span>
               </div>
-              <button
-                type="button"
-                onClick={addPurchaseItemRow}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-semibold text-[#1D4ED8] bg-white border border-blue-200 hover:bg-blue-50 rounded-lg cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Item
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!poForm.supplier_id}
+                  onClick={() => openCreateSupplierMasterProduct('purchase', Number(poForm.supplier_id))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  <Package className="w-3.5 h-3.5" /> New Product
+                </button>
+                <button
+                  type="button"
+                  onClick={addPurchaseItemRow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-semibold text-[#1D4ED8] bg-white border border-blue-200 hover:bg-blue-50 rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Item
+                </button>
+              </div>
             </div>
             <div className="hidden md:grid md:grid-cols-[minmax(0,1fr)_96px_132px_124px_120px_40px] gap-2 items-center px-3 py-2 border-b border-slate-200 bg-white text-[11.5px] font-semibold text-slate-600">
               <div>Product / Item *</div>
@@ -2944,8 +3376,8 @@ export function SuppliersAndPurchasesView({
                   Number(row.unit_cost) || 0
                 );
                 const supplierProductOptions = poSupplierProducts.map((sp) => ({
-                  value: String(sp.product_id),
-                  label: sp.product_name || `Product #${sp.product_id}`,
+                  value: String(sp.catalog_product_id || sp.product_id),
+                  label: sp.product_name || `Product #${sp.catalog_product_id || sp.product_id}`,
                   sublabel: [
                     sp.supplier_sku ? `SKU: ${sp.supplier_sku}` : '',
                     sp.effective_unit ? `Unit: ${sp.effective_unit}` : '',
@@ -2955,9 +3387,10 @@ export function SuppliersAndPurchasesView({
                     .join(' · ') || undefined,
                   keywords: `${sp.product_name || ''} ${sp.supplier_sku || ''} ${sp.category_name || ''}`,
                 }));
-                const matchesActiveSupplierProduct =
-                  row.product_id !== null &&
-                  poSupplierProducts.some((sp) => Number(sp.product_id) === Number(row.product_id));
+                const matchedSp = row.supplier_catalog_id !== null
+                  ? poSupplierProducts.find((sp) => Number(sp.catalog_product_id || sp.product_id) === Number(row.supplier_catalog_id))
+                  : undefined;
+                const matchesActiveSupplierProduct = Boolean(matchedSp);
                 const legacyValue = !matchesActiveSupplierProduct && row.item_name
                   ? `legacy:${row.item_name}`
                   : '';
@@ -2987,28 +3420,43 @@ export function SuppliersAndPurchasesView({
                       <label className="md:hidden block text-[11px] font-medium text-slate-500 mb-1">
                         Product #{idx + 1} *
                       </label>
-                      <SearchableSelect
-                        compact
-                        disabled={!poForm.supplier_id}
-                        value={matchesActiveSupplierProduct && row.product_id ? String(row.product_id) : legacyValue}
-                        onChange={(val) => {
-                          if (val.startsWith('legacy:')) return;
-                          handleSelectPurchaseProduct(row.rowKey, val);
-                        }}
-                        ariaLabel={`Product row ${idx + 1}`}
-                        placeholder={
-                          !poForm.supplier_id
-                            ? 'Select supplier first'
-                            : poSupplierProductsLoading
-                              ? 'Loading supplier products...'
-                              : poSupplierProducts.length === 0
-                                ? 'No products assigned to supplier'
-                                : 'Search assigned product...'
-                        }
-                        searchPlaceholder="Search product name or SKU..."
-                        emptyMessage="No assigned products for this supplier"
-                        options={productSelectOptions}
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <div className="flex-1 min-w-0">
+                          <SearchableSelect
+                            compact
+                            disabled={!poForm.supplier_id}
+                            value={matchesActiveSupplierProduct && row.supplier_catalog_id ? String(row.supplier_catalog_id) : legacyValue}
+                            onChange={(val) => {
+                              if (val.startsWith('legacy:')) return;
+                              handleSelectPurchaseProduct(row.rowKey, val);
+                            }}
+                            ariaLabel={`Product row ${idx + 1}`}
+                            placeholder={
+                              !poForm.supplier_id
+                                ? 'Select supplier first'
+                                : poSupplierProductsLoading
+                                  ? 'Loading supplier products...'
+                                  : poSupplierProducts.length === 0
+                                    ? 'Click New Product to add'
+                                    : 'Search supplier product...'
+                            }
+                            searchPlaceholder="Search product name or SKU..."
+                            emptyMessage="No assigned products — click New Product"
+                            options={productSelectOptions}
+                          />
+                        </div>
+                        {matchedSp && (
+                          <button
+                            type="button"
+                            onClick={() => openEditSupplierMasterProduct(matchedSp, 'purchase', Number(poForm.supplier_id), row.rowKey)}
+                            title="Edit product in Settings Master Data"
+                            aria-label={`Edit product row ${idx + 1}`}
+                            className="shrink-0 p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <label className="md:hidden block text-[11px] font-medium text-slate-500 mb-1">Quantity *</label>
@@ -3408,6 +3856,171 @@ export function SuppliersAndPurchasesView({
         protectionNote="Suppliers with linked purchase orders or supplier payments are automatically protected and skipped."
         loading={bulkSupDeleting}
       />
+
+      <Dialog
+        open={smpOpen}
+        onClose={() => !smpSaving && setSmpOpen(false)}
+        title={smpEditingId ? 'Edit Supplier Product' : 'New Supplier Product'}
+        description="Saves directly into Settings → Master Data Tables → Supplier Products."
+      >
+        <form onSubmit={handleSaveSupplierMasterProduct} className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Product Name *</label>
+              <input
+                required
+                type="text"
+                value={smpForm.name}
+                onChange={(e) => setSmpForm({ ...smpForm, name: e.target.value })}
+                placeholder="e.g. Art Card 300 GSM"
+                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Code</label>
+              <input
+                type="text"
+                value={smpForm.code}
+                onChange={(e) => setSmpForm({ ...smpForm, code: e.target.value })}
+                placeholder="Auto (e.g. SPR-001)"
+                className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-[12.5px] font-medium text-slate-700">Supplier Category</label>
+                <button
+                  type="button"
+                  onClick={() => openQuickAddSupplierCategory('product')}
+                  className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold text-[#1D4ED8] cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" /> New
+                </button>
+              </div>
+              <SearchableSelect
+                value={smpForm.category_id}
+                onChange={(val) => setSmpForm({ ...smpForm, category_id: val })}
+                ariaLabel="Supplier product category"
+                placeholder="Select category"
+                searchPlaceholder="Search categories..."
+                clearable
+                options={activeSupplierCategories.map((c) => ({ value: String(c.id), label: c.name }))}
+              />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Default Unit *</label>
+              <SearchableSelect
+                value={smpForm.unit}
+                onChange={(val) => setSmpForm({ ...smpForm, unit: val })}
+                ariaLabel="Supplier product default unit"
+                placeholder="Select unit"
+                searchPlaceholder="Search units..."
+                options={[
+                  ...(smpForm.unit && !activeUnitNames.includes(smpForm.unit)
+                    ? [{ value: smpForm.unit, label: `${smpForm.unit} (current)` }]
+                    : []),
+                  ...activeUnitNames.map((u) => ({ value: u, label: u })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Default Purchase Price ({currency})</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={smpForm.base_rate}
+                onChange={(e) => setSmpForm({ ...smpForm, base_rate: e.target.value })}
+                placeholder="0.00"
+                className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Supplier SKU</label>
+              <input
+                type="text"
+                value={smpForm.supplier_sku}
+                onChange={(e) => setSmpForm({ ...smpForm, supplier_sku: e.target.value })}
+                placeholder="Optional code"
+                className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Description / Notes</label>
+            <input
+              type="text"
+              value={smpForm.description}
+              onChange={(e) => setSmpForm({ ...smpForm, description: e.target.value })}
+              placeholder="Optional specs or packing details"
+              className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setSmpOpen(false)}
+              className="px-3.5 py-2 text-[13px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={smpSaving}
+              className="px-4 py-2 text-[13px] font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg disabled:opacity-50 cursor-pointer"
+            >
+              {smpSaving ? 'Saving...' : smpEditingId ? 'Update Product' : 'Save & Assign'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={supCatOpen}
+        onClose={() => !supCatSaving && setSupCatOpen(false)}
+        title="New Supplier Category"
+        description="Saves directly into Settings → Master Data Tables → Supplier Categories."
+      >
+        <form onSubmit={handleSaveQuickSupplierCategory} className="space-y-3.5">
+          <div>
+            <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Category Name *</label>
+            <input
+              required
+              type="text"
+              value={supCatForm.name}
+              onChange={(e) => setSupCatForm({ ...supCatForm, name: e.target.value })}
+              placeholder="e.g. Paper & Board"
+              className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Description</label>
+            <input
+              type="text"
+              value={supCatForm.description}
+              onChange={(e) => setSupCatForm({ ...supCatForm, description: e.target.value })}
+              placeholder="Optional note"
+              className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setSupCatOpen(false)}
+              className="px-3.5 py-2 text-[13px] font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={supCatSaving}
+              className="px-4 py-2 text-[13px] font-semibold bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg disabled:opacity-50 cursor-pointer"
+            >
+              {supCatSaving ? 'Saving...' : 'Save Category'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }
@@ -6792,6 +7405,7 @@ export function ReportsView({ dashboard, settings }: { dashboard: DashboardData 
                 <th className="py-2.5 px-5">Month</th>
                 <th className="py-2.5 px-4 text-right">Invoiced Sales</th>
                 <th className="py-2.5 px-4 text-right">Payments Received</th>
+                <th className="py-2.5 px-4 text-right">Purchases</th>
                 <th className="py-2.5 px-4 text-right">Expenses</th>
                 <th className="py-2.5 px-5 text-right">Net Profit</th>
               </tr>
@@ -6802,6 +7416,7 @@ export function ReportsView({ dashboard, settings }: { dashboard: DashboardData 
                   <td className="py-3 px-5 font-medium text-slate-900">{m.month}</td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">{formatCurrency(m.sales, currency)}</td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">{formatCurrency(m.payments, currency)}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-700 whitespace-nowrap">{formatCurrency(m.purchases ?? 0, currency)}</td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-rose-700 whitespace-nowrap">{formatCurrency(m.expenses, currency)}</td>
                   <td className={`py-3 px-5 text-right font-mono tabular-nums font-semibold ${m.profit >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
                     {formatCurrency(m.profit, currency)}

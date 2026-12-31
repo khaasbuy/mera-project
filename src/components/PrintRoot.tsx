@@ -1812,18 +1812,20 @@ function BusinessSummaryPrintView({ dashboard, settings }: { dashboard: Dashboar
           { label: 'Pending Receivables', value: formatCurrency(k.pending_receivables, currency), mono: true },
           { label: 'Total Expenses', value: formatCurrency(k.total_expenses, currency), mono: true },
           { label: 'Current Month Sales', value: formatCurrency(k.current_month_sales, currency), mono: true },
+          { label: 'Current Month Purchases', value: formatCurrency(k.current_month_purchases ?? 0, currency), mono: true },
           { label: 'Current Month Expenses', value: formatCurrency(k.current_month_expenses, currency), mono: true },
           { label: 'Monthly Profit', value: formatCurrency(k.monthly_profit, currency), mono: true },
           { label: 'Active Job Orders', value: String(k.active_job_orders), mono: true },
         ]}
       />
       <SimpleTable
-        headers={['Month', 'Sales', 'Payments', 'Expenses', 'Profit']}
-        alignRight={[1, 2, 3, 4]}
+        headers={['Month', 'Sales', 'Payments', 'Purchases', 'Expenses', 'Profit']}
+        alignRight={[1, 2, 3, 4, 5]}
         rows={dashboard.monthly_overview.map((m) => [
           m.month,
           formatCurrency(m.sales, currency),
           formatCurrency(m.payments, currency),
+          formatCurrency(m.purchases ?? 0, currency),
           formatCurrency(m.expenses, currency),
           formatCurrency(m.profit, currency),
         ])}

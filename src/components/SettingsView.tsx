@@ -25,6 +25,8 @@ const MASTER_TABS: Array<{ key: MasterDataKey; label: string; singular: string; 
   { key: 'machines', label: 'Machines', singular: 'Machine', hint: 'Offset presses, digital printers, cutters, and laminators' },
   { key: 'product_categories', label: 'Product Categories', singular: 'Product Category', hint: 'Commercial print product groupings' },
   { key: 'products', label: 'Products', singular: 'Product', hint: 'Standard print SKUs with default base rates' },
+  { key: 'supplier_categories', label: 'Supplier Categories', singular: 'Supplier Category', hint: 'Categories shared with Suppliers & Supplier Products' },
+  { key: 'supplier_products', label: 'Supplier Products', singular: 'Supplier Product', hint: 'Raw materials & products purchased from suppliers (shared with Suppliers & Purchases)' },
   { key: 'paper_types', label: 'Paper Types', singular: 'Paper Type', hint: 'Art paper, bleach board, kraft, offset, and sticker stocks' },
   { key: 'gsm_options', label: 'GSM Options', singular: 'GSM Option', hint: 'Configurable paper weight options' },
   { key: 'paper_sizes', label: 'Paper Sizes', singular: 'Paper Size', hint: 'Sheet sizes and standard print dimensions' },
@@ -61,6 +63,8 @@ export function SettingsView({
   const [masterItems, setMasterItems] = useState<MasterDataRecord[]>([]);
   const [machineCats, setMachineCats] = useState<MasterDataRecord[]>([]);
   const [productCats, setProductCats] = useState<MasterDataRecord[]>([]);
+  const [supplierCats, setSupplierCats] = useState<MasterDataRecord[]>([]);
+  const [unitsList, setUnitsList] = useState<MasterDataRecord[]>([]);
   const [loadingMaster, setLoadingMaster] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
@@ -121,8 +125,20 @@ export function SettingsView({
         setMachineCats(cats.items);
       }
       if (key === 'products') {
-        const cats = await apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/product_categories');
+        const [cats, uRes] = await Promise.all([
+          apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/product_categories'),
+          apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/units'),
+        ]);
         setProductCats(cats.items);
+        setUnitsList(uRes.items);
+      }
+      if (key === 'supplier_products') {
+        const [cats, uRes] = await Promise.all([
+          apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/supplier_categories'),
+          apiFetch<{ items: MasterDataRecord[] }>('/api/master-data/units'),
+        ]);
+        setSupplierCats(cats.items);
+        setUnitsList(uRes.items);
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to load master data', 'error');
@@ -166,7 +182,7 @@ export function SettingsView({
       status: 'Operational',
       assigned_operator: '',
       notes: '',
-      unit: 'pcs',
+      unit: 'Pcs',
       base_rate: '0',
       default_paper_type: '',
       default_gsm: '',
@@ -243,6 +259,11 @@ export function SettingsView({
         payload.default_colour = itemForm.default_colour.trim();
         payload.default_finishing = itemForm.default_finishing.trim();
         payload.default_printing_sides = itemForm.default_printing_sides.trim();
+      } else if (masterKey === 'supplier_products') {
+        payload.code = itemForm.code.trim();
+        payload.category_id = itemForm.category_id ? Number(itemForm.category_id) : null;
+        payload.unit = itemForm.unit.trim() || 'Pcs';
+        payload.base_rate = Number(itemForm.base_rate) || 0;
       } else if (masterKey === 'gsm_options') {
         payload.gsm_value = Number(itemForm.gsm_value) || 100;
       } else if (masterKey === 'paper_sizes') {
@@ -1305,12 +1326,15 @@ export function SettingsView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-                    {(masterKey === 'machines' || masterKey === 'products') && (
+                    {(masterKey === 'machines' || masterKey === 'products' || masterKey === 'supplier_products') && (
                       <th className="py-2.5 px-4">Code</th>
                     )}
                     <th className="py-2.5 px-5">{masterKey === 'units' ? 'Unit Name' : 'Name'}</th>
-                    {(masterKey === 'machines' || masterKey === 'products') && (
+                    {(masterKey === 'machines' || masterKey === 'products' || masterKey === 'supplier_products') && (
                       <th className="py-2.5 px-4">Category</th>
+                    )}
+                    {masterKey === 'supplier_products' && (
+                      <th className="py-2.5 px-4">Unit</th>
                     )}
                     {masterKey === 'machines' && (
                       <>
@@ -1318,9 +1342,11 @@ export function SettingsView({
                         <th className="py-2.5 px-4">Status</th>
                       </>
                     )}
-                    {masterKey === 'units' && <th className="py-2.5 px-4">Status</th>}
-                    {(masterKey === 'products' || masterKey === 'finishing_options') && (
-                      <th className="py-2.5 px-4 text-right">Base Rate</th>
+                    {(masterKey === 'units' || masterKey === 'supplier_categories' || masterKey === 'supplier_products') && (
+                      <th className="py-2.5 px-4">Status</th>
+                    )}
+                    {(masterKey === 'products' || masterKey === 'supplier_products' || masterKey === 'finishing_options') && (
+                      <th className="py-2.5 px-4 text-right">{masterKey === 'supplier_products' ? 'Default Price' : 'Base Rate'}</th>
                     )}
                     {masterKey === 'gsm_options' && <th className="py-2.5 px-4">GSM Value</th>}
                     {masterKey === 'paper_sizes' && <th className="py-2.5 px-4">Dimensions</th>}
@@ -1344,14 +1370,17 @@ export function SettingsView({
                   ) : (
                     masterItems.map((it) => (
                       <tr key={it.id} className="hover:bg-slate-50">
-                        {(masterKey === 'machines' || masterKey === 'products') && (
+                        {(masterKey === 'machines' || masterKey === 'products' || masterKey === 'supplier_products') && (
                           <td className="py-3 px-4 font-mono text-[12.5px] font-medium text-[#1D4ED8] whitespace-nowrap">
                             {it.code}
                           </td>
                         )}
                         <td className="py-3 px-5 font-medium text-slate-900 whitespace-nowrap">{it.name}</td>
-                        {(masterKey === 'machines' || masterKey === 'products') && (
+                        {(masterKey === 'machines' || masterKey === 'products' || masterKey === 'supplier_products') && (
                           <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{it.category_name || '—'}</td>
+                        )}
+                        {masterKey === 'supplier_products' && (
+                          <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{it.unit || '—'}</td>
                         )}
                         {masterKey === 'machines' && (
                           <>
@@ -1361,12 +1390,12 @@ export function SettingsView({
                             <td className="py-3 px-4"><StatusText status={it.status || 'Operational'} /></td>
                           </>
                         )}
-                        {masterKey === 'units' && (
+                        {(masterKey === 'units' || masterKey === 'supplier_categories' || masterKey === 'supplier_products') && (
                           <td className="py-3 px-4">
                             <StatusText status={it.is_active === 0 ? 'Inactive' : 'Active'} />
                           </td>
                         )}
-                        {(masterKey === 'products' || masterKey === 'finishing_options') && (
+                        {(masterKey === 'products' || masterKey === 'supplier_products' || masterKey === 'finishing_options') && (
                           <td className="py-3 px-4 text-right font-mono tabular-nums">
                             {formatCurrency(Number(it.base_rate ?? 0), settings.currency || 'PKR')}
                           </td>
@@ -1437,14 +1466,20 @@ export function SettingsView({
             </div>
           )}
 
-          {(masterKey === 'machines' || masterKey === 'products') && (
+          {(masterKey === 'machines' || masterKey === 'products' || masterKey === 'supplier_products') && (
             <div>
               <label className="block text-[13px] font-medium text-slate-700 mb-1">Code</label>
               <input
                 type="text"
                 value={itemForm.code}
                 onChange={(e) => setItemForm({ ...itemForm, code: e.target.value })}
-                placeholder={masterKey === 'machines' ? 'e.g. MCH-07' : 'e.g. PRD-007'}
+                placeholder={
+                  masterKey === 'machines'
+                    ? 'e.g. MCH-07'
+                    : masterKey === 'supplier_products'
+                      ? 'Auto-generated (e.g. SPR-001)'
+                      : 'e.g. PRD-007'
+                }
                 className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
               />
             </div>
@@ -1553,24 +1588,75 @@ export function SettingsView({
               </div>
               <div>
                 <label className="block text-[13px] font-medium text-slate-700 mb-1">Unit</label>
-                <input
-                  type="text"
+                <SearchableSelect
                   value={itemForm.unit}
-                  onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })}
-                  className="w-full px-3 py-2 text-[13.5px] border border-slate-300 rounded-lg"
+                  onChange={(val) => setItemForm({ ...itemForm, unit: val })}
+                  ariaLabel="Product unit"
+                  placeholder="Select unit"
+                  searchPlaceholder="Search units..."
+                  options={
+                    unitsList.length > 0
+                      ? [
+                          ...(itemForm.unit && !unitsList.some((u) => u.name === itemForm.unit)
+                            ? [{ value: itemForm.unit, label: `${itemForm.unit} (current)` }]
+                            : []),
+                          ...unitsList.filter((u) => u.is_active !== 0).map((u) => ({ value: u.name, label: u.name })),
+                        ]
+                      : [{ value: itemForm.unit || 'Pcs', label: itemForm.unit || 'Pcs' }]
+                  }
                 />
               </div>
             </div>
           )}
 
-          {(masterKey === 'products' || masterKey === 'finishing_options') && (
+          {masterKey === 'supplier_products' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1">Supplier Category</label>
+                <SearchableSelect
+                  value={itemForm.category_id}
+                  onChange={(val) => setItemForm({ ...itemForm, category_id: val })}
+                  ariaLabel="Supplier category"
+                  placeholder="Select supplier category"
+                  searchPlaceholder="Search supplier categories..."
+                  clearable
+                  options={supplierCats.filter((c) => c.is_active !== 0).map((c) => ({ value: String(c.id), label: c.name }))}
+                />
+              </div>
+              <div>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1">Default Unit</label>
+                <SearchableSelect
+                  value={itemForm.unit}
+                  onChange={(val) => setItemForm({ ...itemForm, unit: val })}
+                  ariaLabel="Supplier product unit"
+                  placeholder="Select unit"
+                  searchPlaceholder="Search units..."
+                  options={
+                    unitsList.length > 0
+                      ? [
+                          ...(itemForm.unit && !unitsList.some((u) => u.name === itemForm.unit)
+                            ? [{ value: itemForm.unit, label: `${itemForm.unit} (current)` }]
+                            : []),
+                          ...unitsList.filter((u) => u.is_active !== 0).map((u) => ({ value: u.name, label: u.name })),
+                        ]
+                      : [{ value: itemForm.unit || 'Pcs', label: itemForm.unit || 'Pcs' }]
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {(masterKey === 'products' || masterKey === 'supplier_products' || masterKey === 'finishing_options') && (
             <div>
               <label className="block text-[13px] font-medium text-slate-700 mb-1">
-                Base Rate ({settings.currency || 'PKR'})
+                {masterKey === 'supplier_products'
+                  ? `Default Purchase Price (${settings.currency || 'PKR'})`
+                  : `Base Rate (${settings.currency || 'PKR'})`}
               </label>
               <input
                 type="number"
                 step="0.01"
+                min={0}
                 value={itemForm.base_rate}
                 onChange={(e) => setItemForm({ ...itemForm, base_rate: e.target.value })}
                 className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
@@ -1680,7 +1766,7 @@ export function SettingsView({
             </div>
           )}
 
-          {(editingItem || masterKey === 'units') && (
+          {(editingItem || masterKey === 'units' || masterKey === 'supplier_categories' || masterKey === 'supplier_products') && (
             <div>
               <label className="block text-[13px] font-medium text-slate-700 mb-1">Active Status</label>
               <SearchableSelect

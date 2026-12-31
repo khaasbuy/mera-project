@@ -512,7 +512,7 @@ export function InvoicesView({
   const [formTax, setFormTax] = useState('0');
   const [formNotes, setFormNotes] = useState('');
   const [formItems, setFormItems] = useState<InvoiceItem[]>([
-    { product_id: null, product_name: '', description: '', spec_fields: [], quantity: 1000, unit: 'pcs', unit_rate: 0, line_total: 0 },
+    { product_id: null, product_name: '', description: '', spec_fields: [], quantity: 1, unit: 'pcs', unit_rate: 0, line_total: 0 },
   ]);
 
   // Edit Product Details & Rate Popup (directly from invoice row)
@@ -700,7 +700,7 @@ export function InvoicesView({
     setFormDiscount('0');
     setFormTax('0');
     setFormNotes('');
-    setFormItems([{ product_id: null, product_name: '', description: '', spec_fields: [], quantity: 1000, unit: 'pcs', unit_rate: 0, line_total: 0 }]);
+    setFormItems([{ product_id: null, product_name: '', description: '', spec_fields: [], quantity: 1, unit: 'pcs', unit_rate: 0, line_total: 0 }]);
   }
 
   function openCreateInvoice() {
@@ -1473,7 +1473,7 @@ export function InvoicesView({
               <span className="text-[13px] font-semibold text-slate-800">Invoice Products ({formItems.length})</span>
               <button
                 type="button"
-                onClick={() => setFormItems((prev) => [...prev, { product_id: null, product_name: '', description: '', spec_fields: [], quantity: 1000, unit: 'pcs', unit_rate: 0, line_total: 0 }])}
+                onClick={() => setFormItems((prev) => [...prev, { product_id: null, product_name: '', description: '', spec_fields: [], quantity: 1, unit: 'pcs', unit_rate: 0, line_total: 0 }])}
                 className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Add Product

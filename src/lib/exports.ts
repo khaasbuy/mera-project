@@ -3770,6 +3770,7 @@ export function exportBusinessSummaryPDF(dashboard: DashboardData, settings: Par
       ['Payments Received', formatCurrency(dashboard.kpis.payments_received, currency)],
       ['Pending Receivables', formatCurrency(dashboard.kpis.pending_receivables, currency)],
       ['Total Expenses', formatCurrency(dashboard.kpis.total_expenses, currency)],
+      ['Current Month Purchases', formatCurrency(dashboard.kpis.current_month_purchases ?? 0, currency)],
       ['Current Month Profit', formatCurrency(dashboard.kpis.monthly_profit, currency)],
       ['Active Job Orders', String(dashboard.kpis.active_job_orders)],
       ['Active Customers', String(dashboard.kpis.total_customers)],
@@ -3784,21 +3785,23 @@ export function exportBusinessSummaryPDF(dashboard: DashboardData, settings: Par
   const moY = drawReportSectionTitle(doc, 'Monthly Financial Overview', getLastTableY(doc, 280) + 18);
   renderStyledTable(doc, {
     startY: moY,
-    head: [['Month', 'Sales', 'Payments', 'Expenses', 'Net Profit']],
+    head: [['Month', 'Sales', 'Payments', 'Purchases', 'Expenses', 'Net Profit']],
     body: dashboard.monthly_overview.map((m) => [
       m.month,
       formatCurrency(m.sales, currency),
       formatCurrency(m.payments, currency),
+      formatCurrency(m.purchases ?? 0, currency),
       formatCurrency(m.expenses, currency),
       formatCurrency(m.profit, currency),
     ]),
-    styles: { fontSize: 8.2, cellPadding: 5.2 },
+    styles: { fontSize: 8.0, cellPadding: 5.0 },
     columnStyles: {
-      0: { cellWidth: 123 },
-      1: { cellWidth: 100, halign: 'right' },
-      2: { cellWidth: 100, halign: 'right' },
-      3: { cellWidth: 100, halign: 'right' },
-      4: { cellWidth: 100, halign: 'right', fontStyle: 'bold' },
+      0: { cellWidth: 103 },
+      1: { cellWidth: 84, halign: 'right' },
+      2: { cellWidth: 84, halign: 'right' },
+      3: { cellWidth: 84, halign: 'right' },
+      4: { cellWidth: 84, halign: 'right' },
+      5: { cellWidth: 84, halign: 'right', fontStyle: 'bold' },
     },
   });
 

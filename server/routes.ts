@@ -70,6 +70,8 @@ import {
   salaryPaymentSchema,
   settingsSchema,
   setupAdminSchema,
+  supplierMasterCategorySchema,
+  supplierMasterProductSchema,
   supplierPaymentSchema,
   supplierProductSchema,
   supplierProductUpdateSchema,
@@ -211,6 +213,22 @@ function nextSequenceForTable(
 ): string {
   const seqKey = SEQ_KEY_BY_TABLE[table] || table;
   return allocateDocumentNumber(seqKey, table, column, prefix, dbOverride);
+}
+
+function nextSupplierProductCode(dbOverride?: ReturnType<typeof getDb>): string {
+  const db = dbOverride ?? getDb();
+  const rows = db.prepare(`SELECT code FROM supplier_catalog_products WHERE code LIKE 'SPR-%'`).all() as Array<{ code: string }>;
+  let maxNum = 0;
+  for (const r of rows) {
+    const m = /^SPR-(\d+)$/i.exec(String(r.code || '').trim());
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  const fallback = Number(db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM supplier_catalog_products`).get()?.m ?? 0);
+  const next = Math.max(maxNum, fallback) + 1;
+  return `SPR-${String(next).padStart(3, '0')}`;
 }
 
 function handleZodError(res: Response, error: z.ZodError): void {
@@ -485,6 +503,8 @@ type MasterKey =
   | 'machines'
   | 'product_categories'
   | 'products'
+  | 'supplier_categories'
+  | 'supplier_products'
   | 'paper_types'
   | 'gsm_options'
   | 'paper_sizes'
@@ -497,6 +517,8 @@ const MASTER_KEYS = new Set<string>([
   'machines',
   'product_categories',
   'products',
+  'supplier_categories',
+  'supplier_products',
   'paper_types',
   'gsm_options',
   'paper_sizes',
@@ -849,6 +871,8 @@ export function createApiRouter(): Router {
            UNION
            SELECT substr(expense_date, 1, 7) AS ym FROM expenses
            UNION
+           SELECT substr(purchase_date, 1, 7) AS ym FROM purchases WHERE status != 'Cancelled'
+           UNION
            SELECT substr(payment_date, 1, 7) AS ym FROM payments
          )`
       )
@@ -872,6 +896,13 @@ export function createApiRouter(): Router {
       expByMonth.set(String(r.ym), Number(r.total ?? 0));
     }
 
+    const purchasesByMonth = new Map<string, number>();
+    for (const r of db
+      .prepare(`SELECT substr(purchase_date, 1, 7) AS ym, SUM(total_amount) AS total FROM purchases WHERE status != 'Cancelled' GROUP BY ym`)
+      .all()) {
+      purchasesByMonth.set(String(r.ym), Number(r.total ?? 0));
+    }
+
     const payByMonth = new Map<string, number>();
     for (const r of db.prepare(`SELECT substr(payment_date, 1, 7) AS ym, SUM(amount) AS total FROM payments GROUP BY ym`).all()) {
       payByMonth.set(String(r.ym), Number(r.total ?? 0));
@@ -880,13 +911,15 @@ export function createApiRouter(): Router {
     const monthly_overview = monthsList.map((ym) => {
       const sales = salesByMonth.get(ym) ?? 0;
       const expenses = expByMonth.get(ym) ?? 0;
+      const purchases = purchasesByMonth.get(ym) ?? 0;
       const payments = payByMonth.get(ym) ?? 0;
-      return { month: getMonthLabel(ym), sales, expenses, payments, profit: calculateProfit(sales, expenses) };
+      return { month: getMonthLabel(ym), sales, expenses, purchases, payments, profit: calculateProfit(sales, expenses, purchases) };
     });
 
     const currentMonthSales = salesByMonth.get(anchorYm) ?? 0;
     const currentMonthExpenses = expByMonth.get(anchorYm) ?? 0;
-    const monthlyProfit = calculateProfit(currentMonthSales, currentMonthExpenses);
+    const currentMonthPurchases = purchasesByMonth.get(anchorYm) ?? 0;
+    const monthlyProfit = calculateProfit(currentMonthSales, currentMonthExpenses, currentMonthPurchases);
 
     const job_status_breakdown = db
       .prepare(`SELECT status, COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS amount FROM job_orders GROUP BY status ORDER BY count DESC`)
@@ -952,10 +985,11 @@ export function createApiRouter(): Router {
         monthly_profit: allowFinancials ? monthlyProfit : 0,
         current_month_sales: allowFinancials ? currentMonthSales : 0,
         current_month_expenses: allowFinancials ? currentMonthExpenses : 0,
+        current_month_purchases: allowFinancials ? currentMonthPurchases : 0,
       },
       monthly_overview: allowFinancials
         ? monthly_overview
-        : monthly_overview.map((m) => ({ ...m, sales: 0, expenses: 0, payments: 0, profit: 0 })),
+        : monthly_overview.map((m) => ({ ...m, sales: 0, expenses: 0, purchases: 0, payments: 0, profit: 0 })),
       job_status_breakdown: allowFinancials
         ? job_status_breakdown
         : job_status_breakdown.map((s) => ({ ...s, amount: 0 })),
@@ -3291,7 +3325,7 @@ export function createApiRouter(): Router {
                 COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE ${spConds.join(' AND ')}), 0) AS total_paid,
                 (SELECT COUNT(*) FROM purchases pu WHERE ${puConds.join(' AND ')}) AS purchases_count,
                 (SELECT COUNT(*) FROM supplier_payments sp WHERE ${spConds.join(' AND ')}) AS payments_count,
-                (SELECT COUNT(*) FROM supplier_products sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
+                (SELECT COUNT(*) FROM supplier_catalog_links sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
          FROM suppliers s
          ${whereSup}
          ORDER BY s.id DESC`
@@ -3376,7 +3410,7 @@ export function createApiRouter(): Router {
                     COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE sp.supplier_id = s.id), 0) AS total_paid,
                     (SELECT COUNT(*) FROM purchases pu WHERE pu.supplier_id = s.id) AS purchases_count,
                     (SELECT COUNT(*) FROM supplier_payments sp WHERE sp.supplier_id = s.id) AS payments_count,
-                    (SELECT COUNT(*) FROM supplier_products sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
+                    (SELECT COUNT(*) FROM supplier_catalog_links sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
              FROM suppliers s WHERE s.id = ?`
           )
           .get(id);
@@ -3443,7 +3477,193 @@ export function createApiRouter(): Router {
     }
   });
 
-  // ---------------- SUPPLIER-WISE PRODUCTS ----------------
+  // ---------------- SUPPLIER MASTER QUICK CREATE / EDIT (SAVES TO SETTINGS MASTER TABLES) ----------------
+  router.post('/supplier-master/categories', requirePermission('expenses.manage'), (req: Request, res: Response) => {
+    const parsed = supplierMasterCategorySchema.safeParse(req.body);
+    if (!parsed.success) { handleZodError(res, parsed.error); return; }
+    const db = getDb();
+    try {
+      const info = db
+        .prepare(`INSERT INTO supplier_categories (name, description, is_active) VALUES (?, ?, ?)`)
+        .run(parsed.data.name.trim(), parsed.data.description || '', parsed.data.is_active ?? 1);
+      const created = db.prepare(`SELECT * FROM supplier_categories WHERE id = ?`).get(Number(info.lastInsertRowid));
+      if (req.authUser) writeAuditLog(req.authUser, 'CREATE', 'supplier_categories', String(info.lastInsertRowid), `Added supplier category ${parsed.data.name}`);
+      res.status(201).json({ category: created });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) { res.status(409).json({ error: 'A supplier category with this name already exists.' }); return; }
+      res.status(500).json({ error: 'Failed to create supplier category.' });
+    }
+  });
+
+  router.post('/supplier-master/products', requirePermission('expenses.manage'), (req: Request, res: Response) => {
+    const parsed = supplierMasterProductSchema.safeParse(req.body);
+    if (!parsed.success) { handleZodError(res, parsed.error); return; }
+    const d = parsed.data;
+    try {
+      const result = withTransaction((tx) => {
+        const nextCode = d.code.trim()
+          ? d.code.trim()
+          : nextSupplierProductCode(tx);
+        const info = tx
+          .prepare(
+            `INSERT INTO supplier_catalog_products (code, name, category_id, unit, base_rate, description, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(nextCode, d.name.trim(), d.category_id ?? null, d.unit.trim() || 'Pcs', d.base_rate ?? 0, d.description || '', d.is_active ?? 1);
+        const newId = Number(info.lastInsertRowid);
+
+        let assignment: Record<string, unknown> | null = null;
+        if (d.assign_to_supplier && d.supplier_id) {
+          const sup = tx.prepare(`SELECT id FROM suppliers WHERE id = ?`).get(d.supplier_id);
+          if (!sup) throw new Error('SUPPLIER_NOT_FOUND');
+          const linkInfo = tx
+            .prepare(
+              `INSERT INTO supplier_catalog_links (supplier_id, catalog_product_id, supplier_sku, default_unit, default_unit_cost, notes, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, 1)
+               ON CONFLICT(supplier_id, catalog_product_id) DO UPDATE SET
+                 supplier_sku = excluded.supplier_sku,
+                 default_unit = excluded.default_unit,
+                 default_unit_cost = excluded.default_unit_cost,
+                 is_active = 1,
+                 updated_at = datetime('now')`
+            )
+            .run(d.supplier_id, newId, d.supplier_sku || '', d.unit.trim() || 'Pcs', d.base_rate ?? 0, d.description || '');
+          const linkRow = tx
+            .prepare(
+              `SELECT sp.*,
+                      sp.catalog_product_id AS product_id,
+                      p.code AS product_code,
+                      p.name AS product_name,
+                      p.category_id,
+                      sc.name AS category_name,
+                      p.unit AS product_unit,
+                      p.base_rate AS product_base_rate,
+                      p.description AS product_description,
+                      p.is_active AS product_is_active,
+                      COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
+                      COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
+               FROM supplier_catalog_links sp
+               JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+               LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+               WHERE sp.supplier_id = ? AND sp.catalog_product_id = ?`
+            )
+            .get(d.supplier_id, newId) as Record<string, unknown> | undefined;
+          if (linkRow) assignment = linkRow;
+          void linkInfo;
+        }
+
+        const product = tx
+          .prepare(
+            `SELECT p.*, sc.name AS category_name
+             FROM supplier_catalog_products p
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+             WHERE p.id = ?`
+          )
+          .get(newId) as Record<string, unknown>;
+
+        if (req.authUser) writeAuditLog(req.authUser, 'CREATE', 'supplier_products', String(newId), `Added supplier product ${d.name}`);
+        return { product, supplier_product: assignment };
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'SUPPLIER_NOT_FOUND') { res.status(404).json({ error: 'Supplier not found' }); return; }
+      if (msg.includes('UNIQUE')) { res.status(409).json({ error: 'A supplier product with this name or code already exists.' }); return; }
+      res.status(500).json({ error: 'Failed to create supplier product.' });
+    }
+  });
+
+  router.put('/supplier-master/products/:id', requirePermission('expenses.manage'), (req: Request, res: Response) => {
+    const id = parseId(req.params.id);
+    if (!id) { res.status(400).json({ error: 'Invalid supplier product ID' }); return; }
+    const parsed = supplierMasterProductSchema.safeParse(req.body);
+    if (!parsed.success) { handleZodError(res, parsed.error); return; }
+    const d = parsed.data;
+    try {
+      const result = withTransaction((tx) => {
+        const existing = tx.prepare(`SELECT * FROM supplier_catalog_products WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+        if (!existing) throw new Error('PRODUCT_NOT_FOUND');
+
+        const oldName = String(existing.name ?? '').trim();
+        const newName = d.name.trim();
+        const nextCode = d.code.trim() ? d.code.trim() : String(existing.code ?? '');
+        const nextCatId = d.category_id !== undefined ? d.category_id : (existing.category_id as number | null ?? null);
+        const nextUnit = d.unit.trim() || String(existing.unit ?? 'Pcs');
+        const nextRate = d.base_rate ?? Number(existing.base_rate ?? 0);
+        const nextDesc = d.description !== undefined ? d.description : String(existing.description ?? '');
+        const nextActive = d.is_active ?? Number(existing.is_active ?? 1);
+
+        tx.prepare(
+          `UPDATE supplier_catalog_products
+           SET code = ?, name = ?, category_id = ?, unit = ?, base_rate = ?, description = ?, is_active = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(nextCode, newName, nextCatId, nextUnit, nextRate, nextDesc, nextActive, id);
+
+        if (oldName && oldName !== newName) {
+          tx.prepare(`UPDATE purchase_items SET item_name = ? WHERE supplier_catalog_id = ?`).run(newName, id);
+        }
+
+        let assignment: Record<string, unknown> | null = null;
+        if (d.supplier_id) {
+          const existingLink = tx
+            .prepare(`SELECT id FROM supplier_catalog_links WHERE supplier_id = ? AND catalog_product_id = ?`)
+            .get(d.supplier_id, id);
+          if (existingLink) {
+            tx.prepare(
+              `UPDATE supplier_catalog_links
+               SET supplier_sku = COALESCE(NULLIF(?, ''), supplier_sku),
+                   default_unit = ?,
+                   default_unit_cost = ?,
+                   updated_at = datetime('now')
+               WHERE supplier_id = ? AND catalog_product_id = ?`
+            ).run(d.supplier_sku || '', nextUnit, nextRate, d.supplier_id, id);
+            const linkRow = tx
+              .prepare(
+                `SELECT sp.*,
+                        sp.catalog_product_id AS product_id,
+                        p.code AS product_code,
+                        p.name AS product_name,
+                        p.category_id,
+                        sc.name AS category_name,
+                        p.unit AS product_unit,
+                        p.base_rate AS product_base_rate,
+                        p.description AS product_description,
+                        p.is_active AS product_is_active,
+                        COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
+                        COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
+                 FROM supplier_catalog_links sp
+                 JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+                 LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+                 WHERE sp.supplier_id = ? AND sp.catalog_product_id = ?`
+              )
+              .get(d.supplier_id, id) as Record<string, unknown> | undefined;
+            if (linkRow) assignment = linkRow;
+          }
+        }
+
+        const product = tx
+          .prepare(
+            `SELECT p.*, sc.name AS category_name
+             FROM supplier_catalog_products p
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+             WHERE p.id = ?`
+          )
+          .get(id) as Record<string, unknown>;
+
+        if (req.authUser) writeAuditLog(req.authUser, 'UPDATE', 'supplier_products', String(id), `Updated supplier product ${newName}`);
+        return { product, supplier_product: assignment };
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'PRODUCT_NOT_FOUND') { res.status(404).json({ error: 'Supplier product not found in Master Data.' }); return; }
+      if (msg.includes('UNIQUE')) { res.status(409).json({ error: 'Another supplier product already uses this name or code.' }); return; }
+      res.status(500).json({ error: 'Failed to update supplier product.' });
+    }
+  });
+
+  // ---------------- SUPPLIER-WISE PRODUCTS (BACKED BY SETTINGS -> SUPPLIER PRODUCTS) ----------------
   router.get('/suppliers/:id/products', requireAnyPermission(['expenses.manage', 'reports.view']), (req: Request, res: Response) => {
     const supplierId = parseId(req.params.id);
     if (!supplierId) { res.status(400).json({ error: 'Invalid supplier ID' }); return; }
@@ -3457,17 +3677,20 @@ export function createApiRouter(): Router {
     const rows = db
       .prepare(
         `SELECT sp.*,
+                sp.catalog_product_id AS product_id,
+                p.code AS product_code,
                 p.name AS product_name,
                 p.category_id,
-                pc.name AS category_name,
+                sc.name AS category_name,
                 p.unit AS product_unit,
                 p.base_rate AS product_base_rate,
+                p.description AS product_description,
                 p.is_active AS product_is_active,
                 COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
                 COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
-         FROM supplier_products sp
-         JOIN products p ON p.id = sp.product_id
-         LEFT JOIN product_categories pc ON pc.id = p.category_id
+         FROM supplier_catalog_links sp
+         JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+         LEFT JOIN supplier_categories sc ON sc.id = p.category_id
          WHERE sp.supplier_id = ? ${activeCond}
          ORDER BY p.name ASC, sp.id ASC`
       )
@@ -3476,7 +3699,9 @@ export function createApiRouter(): Router {
         ...r,
         id: Number(r.id),
         supplier_id: Number(r.supplier_id),
-        product_id: Number(r.product_id),
+        product_id: Number(r.catalog_product_id),
+        catalog_product_id: Number(r.catalog_product_id),
+        category_id: r.category_id === null || r.category_id === undefined ? null : Number(r.category_id),
         default_unit_cost: r.default_unit_cost === null || r.default_unit_cost === undefined ? null : Number(r.default_unit_cost),
         product_base_rate: Number(r.product_base_rate ?? 0),
         effective_unit_cost: Number(r.effective_unit_cost ?? 0),
@@ -3498,17 +3723,17 @@ export function createApiRouter(): Router {
         const supplier = tx.prepare(`SELECT id, supplier_code, name, company_name FROM suppliers WHERE id = ?`).get(supplierId);
         if (!supplier) throw new Error('SUPPLIER_NOT_FOUND');
 
-        const product = tx.prepare(`SELECT id, name, unit, base_rate FROM products WHERE id = ?`).get(parsed.data.product_id);
+        const product = tx.prepare(`SELECT id, name, unit, base_rate FROM supplier_catalog_products WHERE id = ?`).get(parsed.data.product_id);
         if (!product) throw new Error('PRODUCT_NOT_FOUND');
 
         const dup = tx
-          .prepare(`SELECT id FROM supplier_products WHERE supplier_id = ? AND product_id = ?`)
+          .prepare(`SELECT id FROM supplier_catalog_links WHERE supplier_id = ? AND catalog_product_id = ?`)
           .get(supplierId, parsed.data.product_id);
         if (dup) throw new Error('DUPLICATE_ASSIGNMENT');
 
         const info = tx
           .prepare(
-            `INSERT INTO supplier_products (supplier_id, product_id, supplier_sku, default_unit, default_unit_cost, notes, is_active)
+            `INSERT INTO supplier_catalog_links (supplier_id, catalog_product_id, supplier_sku, default_unit, default_unit_cost, notes, is_active)
              VALUES (?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
@@ -3527,24 +3752,27 @@ export function createApiRouter(): Router {
             'CREATE',
             'SupplierProduct',
             String(supplier.supplier_code),
-            `Assigned product "${String(product.name)}" to supplier ${String(supplier.company_name || supplier.name)}`
+            `Assigned supplier product "${String(product.name)}" to supplier ${String(supplier.company_name || supplier.name)}`
           );
         }
 
         const row = tx
           .prepare(
             `SELECT sp.*,
+                    sp.catalog_product_id AS product_id,
+                    p.code AS product_code,
                     p.name AS product_name,
                     p.category_id,
-                    pc.name AS category_name,
+                    sc.name AS category_name,
                     p.unit AS product_unit,
                     p.base_rate AS product_base_rate,
+                    p.description AS product_description,
                     p.is_active AS product_is_active,
                     COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
                     COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
-             FROM supplier_products sp
-             JOIN products p ON p.id = sp.product_id
-             LEFT JOIN product_categories pc ON pc.id = p.category_id
+             FROM supplier_catalog_links sp
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
              WHERE sp.id = ?`
           )
           .get(Number(info.lastInsertRowid));
@@ -3554,7 +3782,7 @@ export function createApiRouter(): Router {
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (msg === 'SUPPLIER_NOT_FOUND') { res.status(404).json({ error: 'Supplier not found' }); return; }
-      if (msg === 'PRODUCT_NOT_FOUND') { res.status(404).json({ error: 'Product not found in Product Master' }); return; }
+      if (msg === 'PRODUCT_NOT_FOUND') { res.status(404).json({ error: 'Supplier product not found in Settings Master Data' }); return; }
       if (msg === 'DUPLICATE_ASSIGNMENT') { res.status(409).json({ error: 'This product is already assigned to this supplier.' }); return; }
       res.status(500).json({ error: 'Failed to assign product to supplier.' });
     }
@@ -3572,9 +3800,9 @@ export function createApiRouter(): Router {
         const existing = tx
           .prepare(
             `SELECT sp.*, s.supplier_code, s.name AS supplier_name, s.company_name, p.name AS product_name
-             FROM supplier_products sp
+             FROM supplier_catalog_links sp
              JOIN suppliers s ON s.id = sp.supplier_id
-             JOIN products p ON p.id = sp.product_id
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
              WHERE sp.id = ? AND sp.supplier_id = ?`
           )
           .get(spId, supplierId);
@@ -3589,7 +3817,7 @@ export function createApiRouter(): Router {
         const nextActive = parsed.data.is_active !== undefined ? parsed.data.is_active : Number(existing.is_active ?? 1);
 
         tx.prepare(
-          `UPDATE supplier_products
+          `UPDATE supplier_catalog_links
            SET supplier_sku = ?, default_unit = ?, default_unit_cost = ?, notes = ?, is_active = ?, updated_at = datetime('now')
            WHERE id = ? AND supplier_id = ?`
         ).run(nextSku, nextUnit, nextCost, nextNotes, nextActive, spId, supplierId);
@@ -3607,17 +3835,20 @@ export function createApiRouter(): Router {
         return tx
           .prepare(
             `SELECT sp.*,
+                    sp.catalog_product_id AS product_id,
+                    p.code AS product_code,
                     p.name AS product_name,
                     p.category_id,
-                    pc.name AS category_name,
+                    sc.name AS category_name,
                     p.unit AS product_unit,
                     p.base_rate AS product_base_rate,
+                    p.description AS product_description,
                     p.is_active AS product_is_active,
                     COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
                     COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
-             FROM supplier_products sp
-             JOIN products p ON p.id = sp.product_id
-             LEFT JOIN product_categories pc ON pc.id = p.category_id
+             FROM supplier_catalog_links sp
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
              WHERE sp.id = ?`
           )
           .get(spId);
@@ -3642,15 +3873,15 @@ export function createApiRouter(): Router {
         const existing = tx
           .prepare(
             `SELECT sp.id, s.supplier_code, s.name AS supplier_name, s.company_name, p.name AS product_name
-             FROM supplier_products sp
+             FROM supplier_catalog_links sp
              JOIN suppliers s ON s.id = sp.supplier_id
-             JOIN products p ON p.id = sp.product_id
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
              WHERE sp.id = ? AND sp.supplier_id = ?`
           )
           .get(spId, supplierId);
         if (!existing) throw new Error('ASSIGNMENT_NOT_FOUND');
 
-        tx.prepare(`DELETE FROM supplier_products WHERE id = ? AND supplier_id = ?`).run(spId, supplierId);
+        tx.prepare(`DELETE FROM supplier_catalog_links WHERE id = ? AND supplier_id = ?`).run(spId, supplierId);
         if (req.authUser) {
           writeAuditLog(
             req.authUser,
@@ -3683,7 +3914,7 @@ export function createApiRouter(): Router {
       const placeholders = ids.map(() => '?').join(', ');
       const itemRows = db
         .prepare(
-          `SELECT id, purchase_id, product_id, item_name, quantity, unit, unit_cost, line_total
+          `SELECT id, purchase_id, product_id, supplier_catalog_id, item_name, quantity, unit, unit_cost, line_total
            FROM purchase_items
            WHERE purchase_id IN (${placeholders})
            ORDER BY id ASC`
@@ -3697,6 +3928,7 @@ export function createApiRouter(): Router {
           id: Number(row.id),
           purchase_id: pid,
           product_id: row.product_id === null || row.product_id === undefined ? null : Number(row.product_id),
+          supplier_catalog_id: row.supplier_catalog_id === null || row.supplier_catalog_id === undefined ? null : Number(row.supplier_catalog_id),
           item_name: String(row.item_name),
           quantity: Number(row.quantity),
           unit: String(row.unit || ''),
@@ -3724,6 +3956,7 @@ export function createApiRouter(): Router {
           id: Number(it.id),
           purchase_id: Number(it.purchase_id),
           product_id: it.product_id === null || it.product_id === undefined ? null : Number(it.product_id),
+          supplier_catalog_id: it.supplier_catalog_id === null || it.supplier_catalog_id === undefined ? null : Number(it.supplier_catalog_id),
           item_name: String(it.item_name),
           quantity: Number(it.quantity),
           unit: String(it.unit),
@@ -3744,7 +3977,7 @@ export function createApiRouter(): Router {
   }
 
   function resolvePurchaseWriteData(data: {
-    items?: Array<{ product_id?: number | null; item_name: string; quantity: number; unit: string; unit_cost: number }>;
+    items?: Array<{ product_id?: number | null; supplier_catalog_id?: number | null; item_name: string; quantity: number; unit: string; unit_cost: number }>;
     item_description?: string;
     quantity?: number;
     unit_cost?: number;
@@ -3927,14 +4160,14 @@ export function createApiRouter(): Router {
         const resolved = resolvePurchaseWriteData(parsed.data);
 
         for (const item of resolved.items) {
-          if (item.product_id) {
+          if (item.supplier_catalog_id) {
             const assigned = tx
               .prepare(
-                `SELECT sp.id, p.name FROM supplier_products sp
-                 JOIN products p ON p.id = sp.product_id
-                 WHERE sp.supplier_id = ? AND sp.product_id = ? AND sp.is_active = 1`
+                `SELECT sp.id, p.name FROM supplier_catalog_links sp
+                 JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+                 WHERE sp.supplier_id = ? AND sp.catalog_product_id = ? AND sp.is_active = 1`
               )
-              .get(parsed.data.supplier_id, item.product_id);
+              .get(parsed.data.supplier_id, item.supplier_catalog_id);
             if (!assigned) {
               throw new Error(`PRODUCT_NOT_ASSIGNED:${item.item_name}`);
             }
@@ -3976,11 +4209,11 @@ export function createApiRouter(): Router {
         const newPuId = Number(info.lastInsertRowid);
 
         const insertItem = tx.prepare(
-          `INSERT INTO purchase_items (purchase_id, product_id, item_name, quantity, unit, unit_cost, line_total)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO purchase_items (purchase_id, product_id, supplier_catalog_id, item_name, quantity, unit, unit_cost, line_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const item of resolved.items) {
-          insertItem.run(newPuId, item.product_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
+          insertItem.run(newPuId, item.product_id ?? null, item.supplier_catalog_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
         }
 
         if (paid > 0) {
@@ -4067,22 +4300,22 @@ export function createApiRouter(): Router {
 
         const resolved = resolvePurchaseWriteData(parsed.data);
 
-        const existingProductIds = new Set<number>(
+        const existingCatalogIds = new Set<number>(
           tx
-            .prepare(`SELECT product_id FROM purchase_items WHERE purchase_id = ? AND product_id IS NOT NULL`)
+            .prepare(`SELECT supplier_catalog_id FROM purchase_items WHERE purchase_id = ? AND supplier_catalog_id IS NOT NULL`)
             .all(id)
-            .map((r) => Number(r.product_id))
+            .map((r) => Number(r.supplier_catalog_id))
         );
         const supplierChanged = parsed.data.supplier_id !== Number(existing.supplier_id);
         for (const item of resolved.items) {
-          if (item.product_id) {
-            if (!supplierChanged && existingProductIds.has(item.product_id)) continue;
+          if (item.supplier_catalog_id) {
+            if (!supplierChanged && existingCatalogIds.has(item.supplier_catalog_id)) continue;
             const assigned = tx
               .prepare(
-                `SELECT sp.id FROM supplier_products sp
-                 WHERE sp.supplier_id = ? AND sp.product_id = ? AND sp.is_active = 1`
+                `SELECT sp.id FROM supplier_catalog_links sp
+                 WHERE sp.supplier_id = ? AND sp.catalog_product_id = ? AND sp.is_active = 1`
               )
-              .get(parsed.data.supplier_id, item.product_id);
+              .get(parsed.data.supplier_id, item.supplier_catalog_id);
             if (!assigned) {
               throw new Error(`PRODUCT_NOT_ASSIGNED:${item.item_name}`);
             }
@@ -4125,11 +4358,11 @@ export function createApiRouter(): Router {
 
         tx.prepare(`DELETE FROM purchase_items WHERE purchase_id = ?`).run(id);
         const insertItem = tx.prepare(
-          `INSERT INTO purchase_items (purchase_id, product_id, item_name, quantity, unit, unit_cost, line_total)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO purchase_items (purchase_id, product_id, supplier_catalog_id, item_name, quantity, unit, unit_cost, line_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const item of resolved.items) {
-          insertItem.run(id, item.product_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
+          insertItem.run(id, item.product_id ?? null, item.supplier_catalog_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
         }
 
         if (req.authUser) {
@@ -6787,6 +7020,33 @@ export function createApiRouter(): Router {
       case 'finishing_options':
         items = db.prepare(`SELECT * FROM finishing_options ORDER BY name ASC`).all();
         break;
+      case 'supplier_categories':
+        items = db
+          .prepare(
+            `SELECT sc.*,
+                    (
+                      (SELECT COUNT(*) FROM suppliers s WHERE lower(trim(s.category)) = lower(trim(sc.name))) +
+                      (SELECT COUNT(*) FROM supplier_catalog_products p WHERE p.category_id = sc.id)
+                    ) AS usage_count
+             FROM supplier_categories sc
+             ORDER BY lower(sc.name) ASC`
+          )
+          .all();
+        break;
+      case 'supplier_products':
+        items = db
+          .prepare(
+            `SELECT p.*, sc.name AS category_name,
+                    (
+                      (SELECT COUNT(*) FROM supplier_catalog_links l WHERE l.catalog_product_id = p.id) +
+                      (SELECT COUNT(*) FROM purchase_items pi WHERE pi.supplier_catalog_id = p.id)
+                    ) AS usage_count
+             FROM supplier_catalog_products p
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+             ORDER BY p.id DESC`
+          )
+          .all();
+        break;
       case 'units':
         items = db
           .prepare(
@@ -6796,6 +7056,7 @@ export function createApiRouter(): Router {
                       (SELECT COUNT(*) FROM job_order_items joi WHERE lower(trim(joi.unit)) = lower(trim(u.name))) +
                       (SELECT COUNT(*) FROM purchase_items pi WHERE lower(trim(pi.unit)) = lower(trim(u.name))) +
                       (SELECT COUNT(*) FROM products pr WHERE lower(trim(pr.unit)) = lower(trim(u.name))) +
+                      (SELECT COUNT(*) FROM supplier_catalog_products sp WHERE lower(trim(sp.unit)) = lower(trim(u.name))) +
                       (SELECT COUNT(*) FROM invoice_items ii WHERE lower(trim(ii.unit)) = lower(trim(u.name)))
                     ) AS usage_count
              FROM units u
@@ -6849,6 +7110,20 @@ export function createApiRouter(): Router {
         case 'finishing_options':
           info = db.prepare(`INSERT INTO finishing_options (name, base_rate, description, is_active) VALUES (?, ?, ?, ?)`).run(d.name, d.base_rate ?? 0, d.description || '', d.is_active ?? 1);
           break;
+        case 'supplier_categories':
+          info = db
+            .prepare(`INSERT INTO supplier_categories (name, description, is_active) VALUES (?, ?, ?)`)
+            .run(d.name.trim(), d.description || '', d.is_active ?? 1);
+          break;
+        case 'supplier_products': {
+          const nextCode = d.code?.trim()
+            ? d.code.trim()
+            : nextSupplierProductCode();
+          info = db
+            .prepare(`INSERT INTO supplier_catalog_products (code, name, category_id, unit, base_rate, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(nextCode, d.name.trim(), d.category_id ?? null, d.unit?.trim() || 'Pcs', d.base_rate ?? 0, d.description || '', d.is_active ?? 1);
+          break;
+        }
         case 'units':
           if (d.name.trim().length > 30) {
             res.status(400).json({ error: 'Unit name must be 30 characters or fewer.' });
@@ -6882,6 +7157,8 @@ export function createApiRouter(): Router {
           machines: 'SELECT * FROM machines WHERE id = ?',
           product_categories: 'SELECT * FROM product_categories WHERE id = ?',
           products: 'SELECT * FROM products WHERE id = ?',
+          supplier_categories: 'SELECT * FROM supplier_categories WHERE id = ?',
+          supplier_products: 'SELECT * FROM supplier_catalog_products WHERE id = ?',
           paper_types: 'SELECT * FROM paper_types WHERE id = ?',
           gsm_options: 'SELECT * FROM gsm_options WHERE id = ?',
           paper_sizes: 'SELECT * FROM paper_sizes WHERE id = ?',
@@ -7023,6 +7300,30 @@ export function createApiRouter(): Router {
               tx.prepare(`UPDATE job_order_items SET finishing = ? WHERE lower(trim(finishing)) = lower(trim(?))`).run(newName, oldName);
             }
             break;
+          case 'supplier_categories':
+            tx.prepare(`UPDATE supplier_categories SET name = ?, description = ?, is_active = ? WHERE id = ?`).run(
+              newName, d.description !== undefined ? d.description : String(existing.description ?? ''), isActive, id
+            );
+            if (nameChanged) {
+              tx.prepare(`UPDATE suppliers SET category = ? WHERE lower(trim(category)) = lower(trim(?))`).run(newName, oldName);
+            }
+            break;
+          case 'supplier_products': {
+            const nextCode = d.code !== undefined && d.code.trim() !== '' ? d.code.trim() : String(existing.code ?? '');
+            const nextCatId = d.category_id !== undefined ? d.category_id : (existing.category_id as number | null ?? null);
+            const nextUnit = d.unit !== undefined && d.unit.trim() !== '' ? d.unit.trim() : String(existing.unit ?? 'Pcs');
+            const nextRate = d.base_rate !== undefined ? d.base_rate : Number(existing.base_rate ?? 0);
+            const nextDesc = d.description !== undefined ? d.description : String(existing.description ?? '');
+            tx.prepare(
+              `UPDATE supplier_catalog_products
+               SET code = ?, name = ?, category_id = ?, unit = ?, base_rate = ?, description = ?, is_active = ?, updated_at = datetime('now')
+               WHERE id = ?`
+            ).run(nextCode, newName, nextCatId, nextUnit, nextRate, nextDesc, isActive, id);
+            if (nameChanged) {
+              tx.prepare(`UPDATE purchase_items SET item_name = ? WHERE supplier_catalog_id = ?`).run(newName, id);
+            }
+            break;
+          }
           case 'units':
             if (newName.length > 30) {
               return { status: 400, error: 'Unit name must be 30 characters or fewer.' };
@@ -7038,6 +7339,7 @@ export function createApiRouter(): Router {
               tx.prepare(`UPDATE job_order_items SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
               tx.prepare(`UPDATE purchase_items SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
               tx.prepare(`UPDATE products SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
+              tx.prepare(`UPDATE supplier_catalog_products SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
               tx.prepare(`UPDATE invoice_items SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
             }
             break;
@@ -7293,6 +7595,8 @@ export function createApiRouter(): Router {
           machines: 'SELECT * FROM machines WHERE id = ?',
           product_categories: 'SELECT * FROM product_categories WHERE id = ?',
           products: 'SELECT * FROM products WHERE id = ?',
+          supplier_categories: 'SELECT * FROM supplier_categories WHERE id = ?',
+          supplier_products: 'SELECT * FROM supplier_catalog_products WHERE id = ?',
           paper_types: 'SELECT * FROM paper_types WHERE id = ?',
           gsm_options: 'SELECT * FROM gsm_options WHERE id = ?',
           paper_sizes: 'SELECT * FROM paper_sizes WHERE id = ?',
@@ -7390,16 +7694,32 @@ export function createApiRouter(): Router {
             if (linkedItems > 0) reasons.push(`${linkedItems} job order item(s)`);
             break;
           }
+          case 'supplier_categories': {
+            const linkedSuppliers = Number(tx.prepare(`SELECT COUNT(*) AS c FROM suppliers WHERE lower(trim(category)) = lower(trim(?))`).get(name)?.c ?? 0);
+            const linkedSupProducts = Number(tx.prepare(`SELECT COUNT(*) AS c FROM supplier_catalog_products WHERE category_id = ?`).get(id)?.c ?? 0);
+            if (linkedSuppliers > 0) reasons.push(`${linkedSuppliers} supplier(s)`);
+            if (linkedSupProducts > 0) reasons.push(`${linkedSupProducts} supplier product(s)`);
+            break;
+          }
+          case 'supplier_products': {
+            const linkedSuppliers = Number(tx.prepare(`SELECT COUNT(*) AS c FROM supplier_catalog_links WHERE catalog_product_id = ?`).get(id)?.c ?? 0);
+            const linkedPurchases = Number(tx.prepare(`SELECT COUNT(*) AS c FROM purchase_items WHERE supplier_catalog_id = ?`).get(id)?.c ?? 0);
+            if (linkedSuppliers > 0) reasons.push(`${linkedSuppliers} supplier assignment(s)`);
+            if (linkedPurchases > 0) reasons.push(`${linkedPurchases} purchase item(s)`);
+            break;
+          }
           case 'units': {
             const linkedPurchases = Number(tx.prepare(`SELECT COUNT(*) AS c FROM purchase_items WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedOrders = Number(tx.prepare(`SELECT COUNT(*) AS c FROM job_orders WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedOrderItems = Number(tx.prepare(`SELECT COUNT(*) AS c FROM job_order_items WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedProducts = Number(tx.prepare(`SELECT COUNT(*) AS c FROM products WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
+            const linkedSupProducts = Number(tx.prepare(`SELECT COUNT(*) AS c FROM supplier_catalog_products WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedInvItems = Number(tx.prepare(`SELECT COUNT(*) AS c FROM invoice_items WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             if (linkedPurchases > 0) reasons.push(`${linkedPurchases} purchase item(s)`);
             if (linkedOrders > 0) reasons.push(`${linkedOrders} job order(s)`);
             if (linkedOrderItems > 0) reasons.push(`${linkedOrderItems} job order item(s)`);
             if (linkedProducts > 0) reasons.push(`${linkedProducts} product(s)`);
+            if (linkedSupProducts > 0) reasons.push(`${linkedSupProducts} supplier product(s)`);
             if (linkedInvItems > 0) reasons.push(`${linkedInvItems} invoice item(s)`);
             break;
           }
@@ -7417,6 +7737,8 @@ export function createApiRouter(): Router {
           machines: 'DELETE FROM machines WHERE id = ?',
           product_categories: 'DELETE FROM product_categories WHERE id = ?',
           products: 'DELETE FROM products WHERE id = ?',
+          supplier_categories: 'DELETE FROM supplier_categories WHERE id = ?',
+          supplier_products: 'DELETE FROM supplier_catalog_products WHERE id = ?',
           paper_types: 'DELETE FROM paper_types WHERE id = ?',
           gsm_options: 'DELETE FROM gsm_options WHERE id = ?',
           paper_sizes: 'DELETE FROM paper_sizes WHERE id = ?',

@@ -17,6 +17,7 @@ export const PURCHASE_UNIT_SUGGESTIONS = [
 
 export interface PurchaseItemInput {
   product_id?: number | null;
+  supplier_catalog_id?: number | null;
   item_name: string;
   quantity: number;
   unit?: string;
@@ -57,6 +58,9 @@ export function normalizePurchaseItemInputs(items: PurchaseItemInput[]): Purchas
     };
     if (item.product_id !== undefined && item.product_id !== null) {
       normalized.product_id = Number(item.product_id);
+    }
+    if (item.supplier_catalog_id !== undefined && item.supplier_catalog_id !== null) {
+      normalized.supplier_catalog_id = Number(item.supplier_catalog_id);
     }
     return normalized;
   });

@@ -1199,7 +1199,78 @@ function migrateSchema(db: SQLiteDatabase): void {
       if (row.u) insertUnit.run(row.u, 'Imported from existing records');
     }
   }
+
+  // Supplier Master Tables (Settings -> Master Data -> Supplier Categories & Supplier Products)
+  addColumnIfMissing(db, 'purchase_items', 'supplier_catalog_id', `INTEGER REFERENCES supplier_catalog_products(id) ON DELETE SET NULL`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS supplier_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_catalog_products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      category_id INTEGER,
+      unit TEXT NOT NULL DEFAULT 'Pcs',
+      base_rate REAL NOT NULL DEFAULT 0,
+      description TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (category_id) REFERENCES supplier_categories(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_catalog_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER NOT NULL,
+      catalog_product_id INTEGER NOT NULL,
+      supplier_sku TEXT NOT NULL DEFAULT '',
+      default_unit TEXT NOT NULL DEFAULT '',
+      default_unit_cost REAL,
+      notes TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(supplier_id, catalog_product_id),
+      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE,
+      FOREIGN KEY (catalog_product_id) REFERENCES supplier_catalog_products(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_supplier_catalog_links_supplier ON supplier_catalog_links(supplier_id);
+    CREATE INDEX IF NOT EXISTS idx_supplier_catalog_links_product ON supplier_catalog_links(catalog_product_id);
+    CREATE INDEX IF NOT EXISTS idx_supplier_catalog_products_cat ON supplier_catalog_products(category_id);
+  `);
+
+  const supCatCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM supplier_categories`).get() as { c: number } | undefined)?.c ?? 0);
+  if (supCatCount === 0) {
+    const insertSupCat = db.prepare(`INSERT OR IGNORE INTO supplier_categories (name, description, is_active) VALUES (?, ?, 1)`);
+    for (const [catName, desc] of DEFAULT_SUPPLIER_CATEGORIES) {
+      insertSupCat.run(catName, desc);
+    }
+  }
+  const existingSupCats = db
+    .prepare(`SELECT DISTINCT trim(category) AS cat FROM suppliers WHERE trim(COALESCE(category, '')) != ''`)
+    .all() as Array<{ cat: string }>;
+  const ensureSupCat = db.prepare(`INSERT OR IGNORE INTO supplier_categories (name, description, is_active) VALUES (?, ?, 1)`);
+  for (const row of existingSupCats) {
+    if (row.cat) ensureSupCat.run(row.cat, 'Imported from existing suppliers');
+  }
 }
+
+export const DEFAULT_SUPPLIER_CATEGORIES: ReadonlyArray<readonly [string, string]> = [
+  ['Paper & Board', 'Art paper, bleach board, kraft, sticker, and offset stocks'],
+  ['Inks & Chemicals', 'CMYK offset inks, Pantone spot inks, solvents, and washes'],
+  ['Pre-Press & Plates', 'CTP plates, film, chemicals, and pre-press consumables'],
+  ['Finishing Supplies', 'Lamination rolls, foils, UV varnish, binding wires, and die rules'],
+  ['Packaging Materials', 'Cartons, corrugated boxes, shrink wrap, tape, and strapping'],
+  ['Machine Parts & Maintenance', 'Spare rollers, blankets, blades, lubricants, and service parts'],
+  ['General Supplies', 'General workshop and commercial press materials'],
+];
 
 export const DEFAULT_UNITS: ReadonlyArray<readonly [string, string]> = [
   ['Pcs', 'Individual pieces or items'],

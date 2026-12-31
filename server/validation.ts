@@ -483,8 +483,31 @@ export const supplierProductUpdateSchema = z.object({
   is_active: z.coerce.number().int().min(0).max(1).default(1),
 });
 
+export const supplierMasterCategorySchema = z.object({
+  name: z.string().trim().min(1, 'Category name is required').max(120),
+  description: z.string().trim().max(400).optional().default(''),
+  is_active: z.coerce.number().int().min(0).max(1).optional().default(1),
+});
+
+export const supplierMasterProductSchema = z.object({
+  name: z.string().trim().min(1, 'Product name is required').max(120),
+  code: z.string().trim().max(40).optional().default(''),
+  category_id: z.coerce.number().int().positive().nullable().optional(),
+  unit: z.string().trim().max(30).optional().default('Pcs'),
+  base_rate: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? 0 : v),
+    z.coerce.number().finite().min(0, 'Purchase price cannot be negative').max(100_000_000)
+  ).optional().default(0),
+  description: z.string().trim().max(400).optional().default(''),
+  is_active: z.coerce.number().int().min(0).max(1).optional().default(1),
+  supplier_id: z.coerce.number().int().positive().nullable().optional(),
+  supplier_sku: z.string().trim().max(60).optional().default(''),
+  assign_to_supplier: z.boolean().optional().default(false),
+});
+
 export const purchaseItemSchema = z.object({
   product_id: z.coerce.number().int().positive().nullable().optional(),
+  supplier_catalog_id: z.coerce.number().int().positive().nullable().optional(),
   item_name: z.string().trim().min(1, 'Item name is required').max(200),
   quantity: z.coerce.number().finite().positive('Quantity must be greater than zero'),
   unit: z.string().trim().min(1, 'Unit is required').max(30),
