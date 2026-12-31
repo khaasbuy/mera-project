@@ -187,16 +187,118 @@ html.dark .erp-card {
       font-variant-numeric: tabular-nums lining-nums;
     }
 
+    /* Prevent hardcoded min-widths from forcing unnecessary horizontal scrolling on desktop */
+    .erp-workspace .overflow-x-auto > table:not(.erp-matrix-table) {
+      min-width: 100%;
+    }
+
+    /* Wrap multi-word headers neatly onto 1-2 compact lines so 10-12 column tables fit on screen */
     .erp-workspace table thead th {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       font-weight: 600;
-      letter-spacing: 0.02em;
-      white-space: nowrap;
+      line-height: 1.25;
+      letter-spacing: 0.015em;
+      white-space: normal;
       border-bottom-width: 1px;
+      padding: 0.55rem 0.5rem;
+    }
+
+    .erp-workspace table thead th:first-child {
+      padding-left: 0.75rem;
+    }
+
+    .erp-workspace table thead th:last-child {
+      padding-right: 0.75rem;
     }
 
     .erp-workspace table tbody td {
       vertical-align: middle;
+      padding: 0.52rem 0.5rem;
+      font-size: 0.785rem;
+    }
+
+    .erp-workspace table tbody td:first-child {
+      padding-left: 0.75rem;
+    }
+
+    .erp-workspace table tbody td:last-child {
+      padding-right: 0.75rem;
+    }
+
+    /* Keep side columns visible (sticky) with crisp opaque backgrounds whenever a table scrolls horizontally */
+    .erp-workspace .overflow-x-auto > table .erp-sticky-left,
+    .erp-workspace .overflow-x-auto > table th.sticky.left-0,
+    .erp-workspace .overflow-x-auto > table td.sticky.left-0 {
+      position: sticky;
+      left: 0;
+      z-index: 6;
+      box-shadow: inset -1px 0 0 rgba(148, 163, 184, 0.28);
+    }
+
+    .erp-workspace .overflow-x-auto > table .erp-sticky-right,
+    .erp-workspace .overflow-x-auto > table tr:has(> :nth-child(5)) > :last-child:not([colspan]) {
+      position: sticky;
+      right: 0;
+      z-index: 5;
+      box-shadow: inset 1px 0 0 rgba(148, 163, 184, 0.28);
+    }
+
+    .erp-workspace .overflow-x-auto > table thead .erp-sticky-left,
+    .erp-workspace .overflow-x-auto > table thead .erp-sticky-right,
+    .erp-workspace .overflow-x-auto > table thead th.sticky,
+    .erp-workspace .overflow-x-auto > table thead tr:has(> :nth-child(5)) > :last-child:not([colspan]) {
+      z-index: 12;
+    }
+
+    /* Opaque body cell backgrounds for sticky columns so scrolling content never bleeds through */
+    .erp-workspace .overflow-x-auto > table tbody td.erp-sticky-left,
+    .erp-workspace .overflow-x-auto > table tbody td.erp-sticky-right,
+    .erp-workspace .overflow-x-auto > table tbody td.sticky.left-0,
+    .erp-workspace .overflow-x-auto > table tbody tr:has(> :nth-child(5)) > td:last-child:not([colspan]) {
+      background-color: #FFFFFF;
+    }
+
+    .erp-workspace .overflow-x-auto > table tbody tr:hover > td.erp-sticky-left,
+    .erp-workspace .overflow-x-auto > table tbody tr:hover > td.erp-sticky-right,
+    .erp-workspace .overflow-x-auto > table tbody tr:hover > td.sticky.left-0,
+    .erp-workspace .overflow-x-auto > table tbody tr:hover:has(> :nth-child(5)) > td:last-child:not([colspan]) {
+      background-color: #F4F7FE;
+    }
+
+    .erp-workspace .overflow-x-auto > table tbody tr[class*="bg-blue-50"] > td.erp-sticky-left,
+    .erp-workspace .overflow-x-auto > table tbody tr[class*="bg-blue-50"] > td.erp-sticky-right,
+    .erp-workspace .overflow-x-auto > table tbody tr[class*="bg-blue-50"] > td.sticky.left-0,
+    .erp-workspace .overflow-x-auto > table tbody tr[class*="bg-blue-50"]:has(> :nth-child(5)) > td:last-child:not([colspan]) {
+      background-color: #EFF6FF;
+    }
+
+    html.dark .erp-workspace .overflow-x-auto > table tbody td.erp-sticky-left,
+    html.dark .erp-workspace .overflow-x-auto > table tbody td.erp-sticky-right,
+    html.dark .erp-workspace .overflow-x-auto > table tbody td.sticky.left-0,
+    html.dark .erp-workspace .overflow-x-auto > table tbody tr:has(> :nth-child(5)) > td:last-child:not([colspan]) {
+      background-color: #111C33;
+      box-shadow: inset -1px 0 0 rgba(46, 70, 115, 0.55);
+    }
+
+    html.dark .erp-workspace .overflow-x-auto > table tbody td.erp-sticky-right,
+    html.dark .erp-workspace .overflow-x-auto > table tbody tr:has(> :nth-child(5)) > td:last-child:not([colspan]) {
+      box-shadow: inset 1px 0 0 rgba(46, 70, 115, 0.55);
+    }
+
+    html.dark .erp-workspace .overflow-x-auto > table tbody tr:hover > td.erp-sticky-left,
+    html.dark .erp-workspace .overflow-x-auto > table tbody tr:hover > td.erp-sticky-right,
+    html.dark .erp-workspace .overflow-x-auto > table tbody tr:hover > td.sticky.left-0,
+    html.dark .erp-workspace .overflow-x-auto > table tbody tr:hover:has(> :nth-child(5)) > td:last-child:not([colspan]) {
+      background-color: #162440;
+    }
+
+    /* Exempt print preview sheets & thermal slips from sticky table rules */
+    .erp-workspace .thermal-slip-preview table thead th,
+    .erp-workspace .print-preview-sheet table thead th,
+    .erp-workspace .thermal-slip-preview table tbody td,
+    .erp-workspace .print-preview-sheet table tbody td {
+      position: static !important;
+      box-shadow: none !important;
     }
 
     .erp-workspace table tbody tr {
@@ -222,6 +324,17 @@ html.dark .erp-card {
     html[data-ui-mode="executive"] .erp-workspace table thead th {
       color: #F8FAFC;
       border-bottom-color: #0F1A3C;
+    }
+
+    html:not([data-ui-mode="light"]) .erp-workspace .overflow-x-auto > table thead th.erp-sticky-left,
+    html:not([data-ui-mode="light"]) .erp-workspace .overflow-x-auto > table thead th.erp-sticky-right,
+    html:not([data-ui-mode="light"]) .erp-workspace .overflow-x-auto > table thead th.sticky,
+    html:not([data-ui-mode="light"]) .erp-workspace .overflow-x-auto > table thead tr:has(> :nth-child(5)) > th:last-child:not([colspan]),
+    html[data-ui-mode="executive"] .erp-workspace .overflow-x-auto > table thead th.erp-sticky-left,
+    html[data-ui-mode="executive"] .erp-workspace .overflow-x-auto > table thead th.erp-sticky-right,
+    html[data-ui-mode="executive"] .erp-workspace .overflow-x-auto > table thead th.sticky,
+    html[data-ui-mode="executive"] .erp-workspace .overflow-x-auto > table thead tr:has(> :nth-child(5)) > th:last-child:not([colspan]) {
+      background-color: #172554;
     }
 
     html:not([data-ui-mode="light"]) .erp-workspace table thead th button,
@@ -251,13 +364,20 @@ html.dark .erp-card {
       border-bottom-color: #E2E8F0;
     }
 
+    html[data-ui-mode="light"] .erp-workspace .overflow-x-auto > table thead th.erp-sticky-left,
+    html[data-ui-mode="light"] .erp-workspace .overflow-x-auto > table thead th.erp-sticky-right,
+    html[data-ui-mode="light"] .erp-workspace .overflow-x-auto > table thead th.sticky,
+    html[data-ui-mode="light"] .erp-workspace .overflow-x-auto > table thead tr:has(> :nth-child(5)) > th:last-child:not([colspan]) {
+      background-color: #F1F5F9;
+    }
+
     html[data-ui-mode="light"] .erp-workspace table tbody tr:hover {
       background-color: rgba(239, 246, 255, 0.85);
     }
 
     /* ---- MODE 3: COMPACT COMMAND ERP — High-Density Workspace & Sharp Deep Navy Headers ---- */
     html[data-ui-mode="compact"] .erp-workspace {
-      padding: 0.875rem 1rem;
+      padding: 0.75rem 0.875rem;
     }
 
     html[data-ui-mode="compact"] .erp-workspace table thead tr {
@@ -266,17 +386,24 @@ html.dark .erp-card {
     }
 
     html[data-ui-mode="compact"] .erp-workspace table thead th {
-      padding-top: 0.48rem;
-      padding-bottom: 0.48rem;
-      font-size: 0.69rem;
+      padding-top: 0.45rem;
+      padding-bottom: 0.45rem;
+      font-size: 0.675rem;
       color: #F8FAFC;
-      letter-spacing: 0.025em;
+      letter-spacing: 0.02em;
+    }
+
+    html[data-ui-mode="compact"] .erp-workspace .overflow-x-auto > table thead th.erp-sticky-left,
+    html[data-ui-mode="compact"] .erp-workspace .overflow-x-auto > table thead th.erp-sticky-right,
+    html[data-ui-mode="compact"] .erp-workspace .overflow-x-auto > table thead th.sticky,
+    html[data-ui-mode="compact"] .erp-workspace .overflow-x-auto > table thead tr:has(> :nth-child(5)) > th:last-child:not([colspan]) {
+      background-color: #0F1A3C;
     }
 
     html[data-ui-mode="compact"] .erp-workspace table tbody td {
-      padding-top: 0.42rem;
-      padding-bottom: 0.42rem;
-      font-size: 0.785rem;
+      padding-top: 0.4rem;
+      padding-bottom: 0.4rem;
+      font-size: 0.76rem;
     }
 
     /* Crisp, comfortable enterprise form controls across all modules */
@@ -330,6 +457,13 @@ html.dark .erp-card {
     html.dark .erp-workspace table thead th {
       color: #CBD5E1;
       border-bottom-color: #223559;
+    }
+
+    html.dark .erp-workspace .overflow-x-auto > table thead th.erp-sticky-left,
+    html.dark .erp-workspace .overflow-x-auto > table thead th.erp-sticky-right,
+    html.dark .erp-workspace .overflow-x-auto > table thead th.sticky,
+    html.dark .erp-workspace .overflow-x-auto > table thead tr:has(> :nth-child(5)) > th:last-child:not([colspan]) {
+      background-color: #13203B;
     }
 
     /* Keep white preview/print cards inside workspace unaffected by dark table header rules */

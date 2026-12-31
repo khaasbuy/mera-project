@@ -94,9 +94,15 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = process.env.STATIC_DIR
-      ? path.resolve(process.env.STATIC_DIR)
-      : path.resolve(process.cwd(), 'dist');
+    const envStaticDir = process.env.STATIC_DIR?.trim();
+    const candidateDist = envStaticDir ? path.resolve(envStaticDir) : '';
+    const distDir =
+      candidateDist && fs.existsSync(candidateDist)
+        ? candidateDist
+        : path.resolve(process.cwd(), 'dist');
+    if (envStaticDir && distDir !== candidateDist) {
+      console.warn(`[server] Ignoring missing STATIC_DIR="${envStaticDir}". Using ${distDir}.`);
+    }
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {

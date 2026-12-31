@@ -501,7 +501,8 @@ export function ExpensesView({ settings, onDataChanged, onToast, openAddTrigger 
         onBulkDelete={() => setBulkExpDeleteOpen(true)}
       />
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto erp-scroll">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
@@ -513,14 +514,14 @@ export function ExpensesView({ settings, onDataChanged, onToast, openAddTrigger 
                   ariaLabel="Select all expenses on this page"
                 />
               </th>
-              <th className="py-2.5 px-3">Voucher #</th>
+              <th className="py-2.5 px-3 erp-sticky-left">Voucher #</th>
               <th className="py-2.5 px-4">Category</th>
               <th className="py-2.5 px-4">Description</th>
               <th className="py-2.5 px-4">Vendor</th>
               <th className="py-2.5 px-4">Method</th>
               <th className="py-2.5 px-4">Date</th>
               <th className="py-2.5 px-4 text-right">Amount</th>
-              <th className="py-2.5 px-5 text-right">Actions</th>
+              <th className="py-2.5 px-5 text-right erp-sticky-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -542,7 +543,7 @@ export function ExpensesView({ settings, onDataChanged, onToast, openAddTrigger 
                     ariaLabel={`Select expense ${ex.expense_number}`}
                   />
                 </td>
-                <td className="py-3 px-3 font-mono text-[#1D4ED8] whitespace-nowrap">{ex.expense_number}</td>
+                <td className="py-3 px-3 font-mono text-[#1D4ED8] whitespace-nowrap erp-sticky-left">{ex.expense_number}</td>
                 <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{ex.category}</td>
                 <td className="py-3 px-4 font-medium text-slate-900">{ex.title}</td>
                 <td className="py-3 px-4 text-slate-600">{ex.vendor || '—'}</td>
@@ -575,6 +576,7 @@ export function ExpensesView({ settings, onDataChanged, onToast, openAddTrigger 
             ))}
           </tbody>
         </table>
+        </div>
         {expenses.length > 0 && (
           <Pagination
             page={expensesPager.page}
@@ -1790,7 +1792,8 @@ export function SuppliersAndPurchasesView({
           onBulkDelete={() => setBulkSupDeleteOpen(true)}
         />
 
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto erp-scroll">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b text-[11.5px] font-semibold">
@@ -1802,15 +1805,15 @@ export function SuppliersAndPurchasesView({
                     ariaLabel="Select all suppliers on this page"
                   />
                 </th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Code</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Supplier / Company</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Category</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Phone</th>
-                <th className="py-2.5 px-4 text-center whitespace-nowrap">Products</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Purchased</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Paid</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Pending Payable</th>
-                <th className="py-2.5 px-5 text-right whitespace-nowrap">Actions</th>
+                <th className="py-2.5 px-3">Code</th>
+                <th className="py-2.5 px-3 erp-sticky-left">Supplier / Company</th>
+                <th className="py-2.5 px-3">Category</th>
+                <th className="py-2.5 px-3">Phone</th>
+                <th className="py-2.5 px-3 text-center">Products</th>
+                <th className="py-2.5 px-3 text-right">Purchased</th>
+                <th className="py-2.5 px-3 text-right">Paid</th>
+                <th className="py-2.5 px-3 text-right">Pending Payable</th>
+                <th className="py-2.5 px-4 text-right erp-sticky-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -1833,7 +1836,7 @@ export function SuppliersAndPurchasesView({
                     />
                   </td>
                   <td className="py-3 px-3 font-semibold tabular-nums tracking-[-0.01em] text-[#1D4ED8] whitespace-nowrap">{s.supplier_code}</td>
-                  <td className="py-3 px-4 min-w-[190px]">
+                  <td className="py-3 px-3 min-w-[160px] erp-sticky-left">
                     <div className="font-semibold text-[#172554] dark:text-slate-100 flex items-center gap-2">
                       <span>{s.company_name || s.name}</span>
                       {s.is_active === 0 && (
@@ -1899,6 +1902,7 @@ export function SuppliersAndPurchasesView({
               ))}
             </tbody>
           </table>
+          </div>
           {suppliers.length > 0 && (
             <Pagination
               page={suppliersPager.page}
@@ -2560,19 +2564,20 @@ export function SuppliersAndPurchasesView({
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto erp-scroll">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-              <th className="py-2.5 px-5">PO #</th>
-              <th className="py-2.5 px-4">Supplier</th>
-              <th className="py-2.5 px-4">Material</th>
-              <th className="py-2.5 px-4 text-right">Qty × Rate</th>
-              <th className="py-2.5 px-4 text-right">Total</th>
-              <th className="py-2.5 px-4 text-right">Paid / Remaining</th>
-              <th className="py-2.5 px-4">Date</th>
-              <th className="py-2.5 px-4">Status</th>
-              <th className="py-2.5 px-5 text-right">Actions</th>
+              <th className="py-2.5 px-3 erp-sticky-left">PO #</th>
+              <th className="py-2.5 px-3">Supplier</th>
+              <th className="py-2.5 px-3">Material</th>
+              <th className="py-2.5 px-3 text-right">Qty × Rate</th>
+              <th className="py-2.5 px-3 text-right">Total</th>
+              <th className="py-2.5 px-3 text-right">Paid / Bal.</th>
+              <th className="py-2.5 px-3">Date</th>
+              <th className="py-2.5 px-3">Status</th>
+              <th className="py-2.5 px-4 text-right erp-sticky-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -2587,7 +2592,7 @@ export function SuppliersAndPurchasesView({
               const isMulti = puItems.length > 1;
               return (
                 <tr key={pu.id} className="hover:bg-slate-50">
-                  <td className="py-3 px-5 font-mono text-[#1D4ED8] whitespace-nowrap">{pu.purchase_number}</td>
+                  <td className="py-3 px-3 font-mono text-[#1D4ED8] whitespace-nowrap erp-sticky-left">{pu.purchase_number}</td>
                   <td className="py-3 px-4 font-medium text-slate-900">{pu.supplier_name}</td>
                   <td className="py-3 px-4 text-slate-700">
                     <div className="font-medium text-slate-800">{pu.item_description}</div>
@@ -2643,6 +2648,7 @@ export function SuppliersAndPurchasesView({
             })}
           </tbody>
         </table>
+        </div>
         {purchases.length > 0 && (
           <Pagination
             page={purchasesPager.page}
@@ -4722,11 +4728,12 @@ export function EmployeesView({
           onBulkDelete={() => setBulkSalDeleteOpen(true)}
         />
 
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto erp-scroll">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-                <th className="py-2.5 pl-4 pr-2 w-10">
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11.5px] font-semibold text-slate-600">
+                <th className="py-2 pl-3 pr-1 w-9">
                   <BulkCheckbox
                     checked={salSelection.pageAllSelected(pageSalaryIds)}
                     indeterminate={salSelection.pageSomeSelected(pageSalaryIds)}
@@ -4734,17 +4741,17 @@ export function EmployeesView({
                     ariaLabel="Select all salary records on this page"
                   />
                 </th>
-                <th className="py-2.5 px-3">Employee</th>
-                <th className="py-2.5 px-3">Month / Type</th>
-                <th className="py-2.5 px-3 text-right">Basic Salary</th>
-                <th className="py-2.5 px-3 text-right">Overtime</th>
-                <th className="py-2.5 px-3 text-right">Late Ded.</th>
-                <th className="py-2.5 px-3 text-right">Leave Ded.</th>
-                <th className="py-2.5 px-3 text-right">Other (+/−)</th>
-                <th className="py-2.5 px-3 text-right">Net Salary</th>
-                <th className="py-2.5 px-3 text-right">Paid / Remaining</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
+                <th className="py-2 px-2 erp-sticky-left">Employee</th>
+                <th className="py-2 px-2">Month / Type</th>
+                <th className="py-2 px-2 text-right">Basic</th>
+                <th className="py-2 px-2 text-right">OT</th>
+                <th className="py-2 px-2 text-right">Late Ded.</th>
+                <th className="py-2 px-2 text-right">Leave Ded.</th>
+                <th className="py-2 px-2 text-right">Other (+/−)</th>
+                <th className="py-2 px-2 text-right">Net Salary</th>
+                <th className="py-2 px-2 text-right">Paid / Bal.</th>
+                <th className="py-2 px-2">Status</th>
+                <th className="py-2 px-2.5 text-right erp-sticky-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[12.5px]">
@@ -4775,12 +4782,12 @@ export function EmployeesView({
                       ariaLabel={`Select salary record ${s.employee_name} ${s.month_label}`}
                     />
                   </td>
-                  <td className="py-3 px-3">
-                    <div className="flex items-center gap-2">
+                  <td className="py-2.5 px-2 erp-sticky-left max-w-[190px]">
+                    <div className="flex items-center gap-2 min-w-0">
                       <EmployeeAvatar name={s.employee_name} photoDataUrl={s.employee_photo_data_url} size="xs" />
                       <div className="min-w-0">
                         <div className="font-medium text-slate-900 truncate">{s.employee_name}</div>
-                        <div className="text-[11px] text-slate-500 truncate">{s.designation}</div>
+                        <div className="text-[10.5px] text-slate-500 truncate">{s.designation}</div>
                       </div>
                     </div>
                   </td>
@@ -4852,8 +4859,8 @@ export function EmployeesView({
                       </div>
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1">
+                  <td className="py-2.5 px-2 text-right whitespace-nowrap erp-sticky-right">
+                    <div className="inline-flex items-center gap-0.5">
                       <button
                         type="button"
                         onClick={() => void openSalaryDetails(s)}
@@ -4938,6 +4945,7 @@ export function EmployeesView({
               );})}
             </tbody>
           </table>
+          </div>
           {salaries.length > 0 && (
             <Pagination
               page={salariesPager.page}
@@ -6023,7 +6031,7 @@ export function EmployeesView({
       />
 
       {empViewMode === 'table' ? (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden overflow-x-auto erp-scroll">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
@@ -6035,14 +6043,14 @@ export function EmployeesView({
                     ariaLabel="Select all employees on this page"
                   />
                 </th>
-                <th className="py-2.5 px-4">Employee</th>
+                <th className="py-2.5 px-3 erp-sticky-left">Employee</th>
                 <th className="py-2.5 px-3">ID</th>
-                <th className="py-2.5 px-4">Designation</th>
-                <th className="py-2.5 px-4">Department</th>
-                <th className="py-2.5 px-4">Phone</th>
-                <th className="py-2.5 px-4 text-right">Salary ({currency})</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-5 text-right">Actions</th>
+                <th className="py-2.5 px-3">Designation</th>
+                <th className="py-2.5 px-3">Department</th>
+                <th className="py-2.5 px-3">Phone</th>
+                <th className="py-2.5 px-3 text-right">Salary ({currency})</th>
+                <th className="py-2.5 px-3">Status</th>
+                <th className="py-2.5 px-4 text-right erp-sticky-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -6066,7 +6074,7 @@ export function EmployeesView({
                       ariaLabel={`Select employee ${emp.full_name}`}
                     />
                   </td>
-                  <td className="py-2.5 px-4">
+                  <td className="py-2.5 px-3 erp-sticky-left">
                     <button
                       type="button"
                       onClick={() => setProfileEmp(emp)}

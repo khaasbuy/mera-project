@@ -2244,11 +2244,11 @@ export function JobOrdersView({
             <p>{EMPTY_FILTER_MESSAGE}</p>
           </div>
         ) : (
-        <div className="overflow-x-auto">
-        <table className="w-full min-w-[1040px] text-left border-collapse">
+        <div className="overflow-x-auto erp-scroll">
+        <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b text-[11.5px] font-semibold">
-              <th className="py-2.5 pl-3.5 pr-2 w-9">
+              <th className="py-2.5 pl-3 pr-1.5 w-9">
                 <BulkCheckbox
                   checked={orderSelection.pageAllSelected(pageOrderIds)}
                   indeterminate={orderSelection.pageSomeSelected(pageOrderIds)}
@@ -2256,15 +2256,15 @@ export function JobOrdersView({
                   ariaLabel="Select all job orders on this page"
                 />
               </th>
-              <th className="py-2.5 pl-1 pr-2.5 whitespace-nowrap">JO #</th>
-              <th className="py-2.5 px-2.5 whitespace-nowrap">Customer</th>
-              <th className="py-2.5 px-2.5 whitespace-nowrap">Product &amp; Specs</th>
-              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Qty</th>
-              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Total / Balance</th>
-              <th className="py-2.5 px-2.5 whitespace-nowrap">Machine / Inv</th>
-              <th className="py-2.5 px-2.5 whitespace-nowrap">Delivery</th>
-              <th className="py-2.5 px-2.5 whitespace-nowrap">Status</th>
-              <th className="py-2.5 pl-2 pr-3.5 text-right whitespace-nowrap">Actions</th>
+              <th className="py-2.5 pl-1 pr-2 erp-sticky-left">JO #</th>
+              <th className="py-2.5 px-2">Customer</th>
+              <th className="py-2.5 px-2">Product &amp; Specs</th>
+              <th className="py-2.5 px-2 text-right">Qty</th>
+              <th className="py-2.5 px-2 text-right">Total / Balance</th>
+              <th className="py-2.5 px-2">Machine / Inv</th>
+              <th className="py-2.5 px-2">Delivery</th>
+              <th className="py-2.5 px-2">Status</th>
+              <th className="py-2.5 pl-2 pr-3 text-right erp-sticky-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -2285,7 +2285,7 @@ export function JobOrdersView({
                         ariaLabel={`Select job order ${o.order_number}`}
                       />
                     </td>
-                    <td className="py-3 pl-1 pr-2.5 whitespace-nowrap">
+                    <td className="py-3 pl-1 pr-2 whitespace-nowrap erp-sticky-left">
                       <button
                         type="button"
                         onClick={() => void openOrderDetail(o.id)}

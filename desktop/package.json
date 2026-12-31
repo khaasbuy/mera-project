@@ -9,7 +9,8 @@
   "scripts": {
     "start": "electron .",
     "dist:win-dir": "electron-builder --win dir --x64 --config electron-builder.yml",
-    "dist:win-nsis": "electron-builder --win nsis --x64 --config electron-builder.yml"
+    "dist:win-nsis": "electron-builder --win nsis --x64 --config electron-builder.yml",
+    "dist:win-both": "electron-builder --win dir nsis --x64 --config electron-builder.yml"
   },
   "devDependencies": {
     "electron": "^35.2.1",

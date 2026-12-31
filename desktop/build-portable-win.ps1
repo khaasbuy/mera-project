@@ -110,8 +110,15 @@ try {
   Write-Host "[2/7] Building production frontend (dist/) and backend (server.js)..."
   Push-Location $RepoRoot
   try {
-    if (-not (Test-Path "node_modules\vite") -or -not (Test-Path "node_modules\esbuild")) {
-      Invoke-Checked "npm install (root)" { & npm install }
+    if (
+      -not (Test-Path "node_modules\vite") -or
+      -not (Test-Path "node_modules\esbuild") -or
+      -not (Test-Path "node_modules\tsx") -or
+      -not (Test-Path "node_modules\express") -or
+      -not (Test-Path "node_modules\dotenv") -or
+      -not (Test-Path "node_modules\zod")
+    ) {
+      Invoke-Checked "npm install (root)" { & npm install --prefer-offline }
     }
     Invoke-Checked "npm run build" { & npm run build }
   } finally {
@@ -200,9 +207,12 @@ try {
 
   Push-Location $ServerDir
   try {
-    Invoke-Checked "npm install (server production deps)" { & npm install --omit=dev --no-audit --no-fund }
+    Invoke-Checked "npm install (server production deps)" { & npm install --omit=dev --no-audit --no-fund --prefer-offline }
   } finally {
     Pop-Location
+  }
+  if (-not (Test-Path (Join-Path $ServerDir "node_modules\express\package.json"))) {
+    throw "Server production dependency install incomplete: missing express in $ServerDir\node_modules."
   }
 
   # Snapshot existing database.db strictly read-only using the bundled Node.js 22 sidecar.
@@ -257,8 +267,11 @@ try {
   $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
   Push-Location $DesktopDir
   try {
-    if (-not (Test-Path "node_modules")) {
-      Invoke-Checked "npm install (desktop Electron)" { & npm install --no-audit --no-fund }
+    if (
+      -not (Test-Path "node_modules\electron\package.json") -or
+      -not (Test-Path "node_modules\electron-builder\package.json")
+    ) {
+      Invoke-Checked "npm install (desktop Electron)" { & npm install --no-audit --no-fund --prefer-offline }
     }
     if ($BuildPortable) {
       Invoke-Checked "electron-builder win-x64 dir" { & npm run dist:win-dir }
@@ -302,7 +315,24 @@ try {
     Copy-Item -Path (Join-Path $DesktopDir "Create Desktop Shortcut.bat") -Destination (Join-Path $PortableOut "Create Desktop Shortcut.bat") -Force
 
     $ZipItems = Get-ChildItem -Path $PortableOut -Force | Select-Object -ExpandProperty FullName
-    Compress-Archive -Path $ZipItems -DestinationPath $PortableZip -CompressionLevel Optimal -Force
+    $ZipDone = $false
+    for ($ZipAttempt = 1; $ZipAttempt -le 3; $ZipAttempt++) {
+      try {
+        if (Test-Path $PortableZip) {
+          Remove-Item -Path $PortableZip -Force -ErrorAction SilentlyContinue
+        }
+        Compress-Archive -Path $ZipItems -DestinationPath $PortableZip -CompressionLevel Optimal -Force
+        $ZipDone = $true
+        break
+      } catch {
+        if ($ZipAttempt -eq 3) { throw }
+        Write-Host "  Retrying ZIP creation (attempt $($ZipAttempt + 1)/3) after transient file lock..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 2
+      }
+    }
+    if (-not $ZipDone) {
+      throw "Failed to create portable ZIP archive: $PortableZip"
+    }
 
     Write-Host "  Portable folder : $PortableOut"
     Write-Host "  Executable      : $(Join-Path $PortableOut 'US_PRINTINGS_ERP.exe')"

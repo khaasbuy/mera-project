@@ -1083,11 +1083,12 @@ export function AttendanceView({
           />
 
           {/* Daily Attendance Table */}
-          <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl overflow-hidden overflow-x-auto shadow-xs">
+          <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
+            <div className="overflow-x-auto erp-scroll">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 text-[12px] font-semibold text-slate-600 dark:text-slate-300">
-                  <th className="py-2.5 pl-4 pr-2 w-10">
+                <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 text-[11.5px] font-semibold text-slate-600 dark:text-slate-300">
+                  <th className="py-2.5 pl-3 pr-1.5 w-9">
                     <BulkCheckbox
                       checked={attSelection.pageAllSelected(pageSavedDailyIds)}
                       indeterminate={attSelection.pageSomeSelected(pageSavedDailyIds)}
@@ -1095,15 +1096,15 @@ export function AttendanceView({
                       ariaLabel="Select all saved attendance records on this page"
                     />
                   </th>
-                  <th className="py-2.5 px-3">Employee</th>
-                  <th className="py-2.5 px-3">Department</th>
-                  <th className="py-2.5 px-3">Saved Status</th>
-                  <th className="py-2.5 px-3 min-w-[180px]">Mark Status</th>
-                  <th className="py-2.5 px-3 min-w-[130px]">Check-In</th>
-                  <th className="py-2.5 px-3 min-w-[135px]">Check-Out</th>
-                  <th className="py-2.5 px-3 text-center min-w-[115px]">Hours / Metrics</th>
-                  <th className="py-2.5 px-3 min-w-[145px]">Notes</th>
-                  <th className="py-2.5 px-4 text-right">Actions</th>
+                  <th className="py-2.5 px-2.5 erp-sticky-left">Employee</th>
+                  <th className="py-2.5 px-2">Department</th>
+                  <th className="py-2.5 px-2">Saved Status</th>
+                  <th className="py-2.5 px-2 min-w-[140px]">Mark Status</th>
+                  <th className="py-2.5 px-2 min-w-[118px]">Check-In</th>
+                  <th className="py-2.5 px-2 min-w-[118px]">Check-Out</th>
+                  <th className="py-2.5 px-2 text-center min-w-[96px]">Hours / Metrics</th>
+                  <th className="py-2.5 px-2 min-w-[115px]">Notes</th>
+                  <th className="py-2.5 px-3 text-right erp-sticky-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-[13px]">
@@ -1180,7 +1181,7 @@ export function AttendanceView({
                             />
                           )}
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
+                        <td className="py-2.5 px-2.5 whitespace-nowrap erp-sticky-left">
                           <div className="font-semibold text-[#1E293B] dark:text-white flex items-center gap-1.5">
                             {row.full_name}
                             {Number(row.is_manual_edit) === 1 && (
@@ -1395,6 +1396,7 @@ export function AttendanceView({
                 )}
               </tbody>
             </table>
+            </div>
             {dailyRows.length > 0 && (
               <Pagination
                 page={dailyPager.page}
@@ -1586,8 +1588,8 @@ export function AttendanceView({
             </div>
           ) : (
             /* All-Staff Matrix Calendar Grid */
-            <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl overflow-hidden overflow-x-auto shadow-xs">
-              <table className="w-full text-left border-collapse text-[12px]">
+            <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl overflow-hidden overflow-x-auto erp-scroll shadow-xs">
+              <table className="w-full text-left border-collapse text-[12px] erp-matrix-table">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold">
                     <th className="py-2.5 px-3 sticky left-0 bg-slate-50 dark:bg-slate-800 z-10 min-w-[175px] border-r border-slate-200 dark:border-slate-700">

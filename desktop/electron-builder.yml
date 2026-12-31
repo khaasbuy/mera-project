@@ -2,6 +2,7 @@ appId: com.usprintings.erp
 productName: "US PRINTING PRESS ERP"
 copyright: Copyright (c) US PRINTINGS
 directories:
+  buildResources: assets
   output: ../US_PRINTINGS_ERP_PORTABLE_BUILD
 files:
   - main.cjs
@@ -21,6 +22,7 @@ win:
       arch:
         - x64
 nsis:
+  artifactName: US_PRINTINGS_ERP_Setup_${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

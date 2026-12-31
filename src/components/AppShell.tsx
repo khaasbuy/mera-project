@@ -425,13 +425,14 @@ export function AppShell({
               onClick={toggleSidebarCollapse}
               title="Expand sidebar"
               aria-label="Expand sidebar"
-              className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-[13px] tracking-tight cursor-pointer transition-colors ${
-                isLightSidebar
-                  ? 'bg-[#172554] text-white hover:bg-[#1D4ED8]'
-                  : 'bg-white/10 hover:bg-white/15 text-white'
-              }`}
+              className="w-10 h-10 p-1 rounded-xl bg-white hover:bg-slate-50 flex items-center justify-center shadow-sm ring-1 ring-slate-200/80 cursor-pointer transition-transform hover:scale-[1.04]"
             >
-              US
+              <img
+                src="/assets/aistudio/Site_Icon_US_Printings_84399596.png"
+                alt="US Printings Logo"
+                className="w-full h-full object-contain block select-none"
+                draggable={false}
+              />
             </button>
           ) : (
             <BrandMark
@@ -862,7 +863,7 @@ export function AppShell({
 
         {/* Scrollable Workspace Content */}
         <main
-          className="erp-workspace flex-1 overflow-y-auto erp-scroll p-3 sm:p-4 lg:p-6 min-w-0 bg-[#F8FAFC] dark:bg-[#0B1220] transition-colors duration-150"
+          className="erp-workspace flex-1 overflow-y-auto erp-scroll p-2.5 sm:p-3.5 lg:p-4 min-w-0 bg-[#F8FAFC] dark:bg-[#0B1220] transition-colors duration-150"
           onClick={() => {
             if (notifOpen) setNotifOpen(false);
             if (searchOpen) setSearchOpen(false);

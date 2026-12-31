@@ -716,20 +716,20 @@ export function ReportsView({
                     Live balance calculated from recorded invoices &amp; payments (fully paid invoices excluded).
                   </div>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[920px] text-left border-collapse">
+                <div className="overflow-x-auto erp-scroll">
+                  <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-                        <th className="py-2.5 px-4">Invoice #</th>
-                        <th className="py-2.5 px-3">Invoice Date</th>
-                        <th className="py-2.5 px-3">Customer</th>
-                        <th className="py-2.5 px-3">Phone</th>
-                        <th className="py-2.5 px-3 text-right">Total</th>
-                        <th className="py-2.5 px-3 text-right">Paid</th>
-                        <th className="py-2.5 px-3 text-right">Pending</th>
-                        <th className="py-2.5 px-3">Status</th>
-                        <th className="py-2.5 px-3">Due Date</th>
-                        <th className="py-2.5 px-4 text-right">Actions</th>
+                        <th className="py-2.5 px-3 erp-sticky-left">Invoice #</th>
+                        <th className="py-2.5 px-2.5">Invoice Date</th>
+                        <th className="py-2.5 px-2.5">Customer</th>
+                        <th className="py-2.5 px-2.5">Phone</th>
+                        <th className="py-2.5 px-2.5 text-right">Total</th>
+                        <th className="py-2.5 px-2.5 text-right">Paid</th>
+                        <th className="py-2.5 px-2.5 text-right">Pending</th>
+                        <th className="py-2.5 px-2.5">Status</th>
+                        <th className="py-2.5 px-2.5">Due Date</th>
+                        <th className="py-2.5 px-3 text-right erp-sticky-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-[13px]">

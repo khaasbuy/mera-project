@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "desktop:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-portable-win.ps1 -Target portable",
-    "desktop:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-portable-win.ps1 -Target installer"
+    "desktop:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-portable-win.ps1 -Target installer",
+    "desktop:both": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-portable-win.ps1 -Target both"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

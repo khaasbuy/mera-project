@@ -1277,7 +1277,7 @@ export function InvoicesView({
         ) : invoices.length === 0 ? (
           <div className="py-10 px-4 text-center text-[13px] text-slate-500">{EMPTY_FILTER_MESSAGE}</div>
         ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto erp-scroll">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
@@ -1289,15 +1289,15 @@ export function InvoicesView({
                   ariaLabel="Select all invoices on this page"
                 />
               </th>
-              <th className="py-2.5 px-3">Invoice #</th>
-              <th className="py-2.5 px-4">Customer</th>
-              <th className="py-2.5 px-4">JO Ref / Items</th>
-              <th className="py-2.5 px-4">Date</th>
-              <th className="py-2.5 px-4 text-right whitespace-nowrap">Grand Total</th>
-              <th className="py-2.5 px-4 text-right whitespace-nowrap">Received</th>
-              <th className="py-2.5 px-4 text-right whitespace-nowrap">Remaining</th>
-              <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-              <th className="py-2.5 px-5 text-right whitespace-nowrap">Actions</th>
+              <th className="py-2.5 px-3 erp-sticky-left">Invoice #</th>
+              <th className="py-2.5 px-3">Customer</th>
+              <th className="py-2.5 px-3">JO Ref / Items</th>
+              <th className="py-2.5 px-3">Date</th>
+              <th className="py-2.5 px-3 text-right">Grand Total</th>
+              <th className="py-2.5 px-3 text-right">Received</th>
+              <th className="py-2.5 px-3 text-right">Remaining</th>
+              <th className="py-2.5 px-3">Status</th>
+              <th className="py-2.5 px-4 text-right erp-sticky-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -1313,7 +1313,7 @@ export function InvoicesView({
                       ariaLabel={`Select invoice ${i.invoice_number}`}
                     />
                   </td>
-                  <td className="py-3 px-3 whitespace-nowrap">
+                  <td className="py-3 px-3 whitespace-nowrap erp-sticky-left">
                     <button type="button" onClick={() => void openDetail(i.id)} className="font-mono font-semibold text-[#1D4ED8] hover:underline cursor-pointer">
                       {i.invoice_number}
                     </button>
@@ -2734,7 +2734,7 @@ export function PaymentsView({ settings, onDataChanged, onToast, openAddTrigger 
             {EMPTY_FILTER_MESSAGE}
           </div>
         ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto erp-scroll">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
@@ -2746,14 +2746,14 @@ export function PaymentsView({ settings, onDataChanged, onToast, openAddTrigger 
                   ariaLabel="Select all payment receipts on this page"
                 />
               </th>
-              <th className="py-2.5 px-3">Receipt #</th>
-              <th className="py-2.5 px-4">Customer</th>
-              <th className="py-2.5 px-4">Invoice</th>
-              <th className="py-2.5 px-4">Method</th>
-              <th className="py-2.5 px-4">Reference</th>
-              <th className="py-2.5 px-4">Date</th>
-              <th className="py-2.5 px-4 text-right">Amount</th>
-              <th className="py-2.5 px-5 text-right">Actions</th>
+              <th className="py-2.5 px-3 erp-sticky-left">Receipt #</th>
+              <th className="py-2.5 px-3">Customer</th>
+              <th className="py-2.5 px-3">Invoice</th>
+              <th className="py-2.5 px-3">Method</th>
+              <th className="py-2.5 px-3">Reference</th>
+              <th className="py-2.5 px-3">Date</th>
+              <th className="py-2.5 px-3 text-right">Amount</th>
+              <th className="py-2.5 px-4 text-right erp-sticky-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-[13px]">
@@ -2769,7 +2769,7 @@ export function PaymentsView({ settings, onDataChanged, onToast, openAddTrigger 
                     ariaLabel={`Select receipt ${p.receipt_number}`}
                   />
                 </td>
-                <td className="py-3 px-3 font-mono font-semibold text-[#1D4ED8] whitespace-nowrap">{p.receipt_number}</td>
+                <td className="py-3 px-3 font-mono font-semibold text-[#1D4ED8] whitespace-nowrap erp-sticky-left">{p.receipt_number}</td>
                 <td className="py-3 px-4 font-medium text-slate-900">{p.customer_name}</td>
                 <td className="py-3 px-4 font-mono text-[12px] text-slate-600">
                   {p.invoice_number || (p.order_number ? `${p.payment_type || 'Advance'} · ${p.order_number}` : 'Advance / On Account')}
@@ -3243,23 +3243,23 @@ export function CustomerLedgerView({ settings, onToast, onDataChanged }: Pick<Co
             {filteredLedger.length === 0 ? (
               <div className="py-10 px-4 text-center text-[13px] text-slate-500">{EMPTY_FILTER_MESSAGE}</div>
             ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto erp-scroll">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-5">Date</th>
-                  <th className="py-2.5 px-4">Ref #</th>
-                  <th className="py-2.5 px-4">Type</th>
-                  <th className="py-2.5 px-4">Description</th>
-                  <th className="py-2.5 px-4 text-right">Debit</th>
-                  <th className="py-2.5 px-4 text-right">Credit</th>
-                  <th className="py-2.5 px-5 text-right">Running Balance</th>
+                  <th className="py-2.5 px-3 erp-sticky-left">Date</th>
+                  <th className="py-2.5 px-3">Ref #</th>
+                  <th className="py-2.5 px-3">Type</th>
+                  <th className="py-2.5 px-3">Description</th>
+                  <th className="py-2.5 px-3 text-right">Debit</th>
+                  <th className="py-2.5 px-3 text-right">Credit</th>
+                  <th className="py-2.5 px-4 text-right erp-sticky-right">Running Balance</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[13px]">
                 {filteredLedger.map((row) => (
                     <tr key={row.id} className={row.is_memo ? 'bg-slate-50/50 text-slate-500' : 'hover:bg-slate-50'}>
-                      <td className="py-3 px-5 font-mono text-[12px] whitespace-nowrap">{formatDisplayDate(row.date, dateFormat)}</td>
+                      <td className="py-3 px-3 font-mono text-[12px] whitespace-nowrap erp-sticky-left">{formatDisplayDate(row.date, dateFormat)}</td>
                       <td className="py-3 px-4 font-mono text-[12px] text-[#1D4ED8] whitespace-nowrap">{row.ref_number}</td>
                       <td className="py-3 px-4 whitespace-nowrap">{row.entry_type}{row.is_memo ? ' (Memo)' : ''}</td>
                       <td className="py-3 px-4">{row.description}</td>

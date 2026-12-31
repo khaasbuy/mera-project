@@ -5,8 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 export type SQLiteDatabase = DatabaseSync;
 
 function resolveDefaultDbPath(): string {
-  if (process.env.DB_PATH) {
-    return path.resolve(process.cwd(), process.env.DB_PATH);
+  const envDbPath = process.env.DB_PATH?.trim();
+  if (envDbPath) {
+    if (envDbPath === ':memory:' || /\.(db|sqlite|sqlite3)$/i.test(envDbPath)) {
+      return envDbPath === ':memory:' ? envDbPath : path.resolve(process.cwd(), envDbPath);
+    }
+    console.warn(`[db] Ignoring invalid DB_PATH="${envDbPath}" (expected a .db/.sqlite/.sqlite3 path). Using default database.`);
   }
   const rootDb = path.resolve(process.cwd(), 'database.db');
   if (fs.existsSync(rootDb)) {

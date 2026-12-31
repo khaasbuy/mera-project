@@ -443,7 +443,7 @@ export function CustomersView({
             </p>
           </div>
         ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto erp-scroll">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
@@ -455,14 +455,14 @@ export function CustomersView({
                     ariaLabel="Select all customers on this page"
                   />
                 </th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Customer ID</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Customer &amp; Company</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Mobile / WhatsApp</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Email</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Registered</th>
-                <th className="py-2.5 px-4 text-right whitespace-nowrap">Pending Balance</th>
-                <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                <th className="py-2.5 px-5 text-right whitespace-nowrap">Actions</th>
+                <th className="py-2.5 px-3 erp-sticky-left">Customer ID</th>
+                <th className="py-2.5 px-3">Customer &amp; Company</th>
+                <th className="py-2.5 px-3">Mobile / WhatsApp</th>
+                <th className="py-2.5 px-3">Email</th>
+                <th className="py-2.5 px-3">Registered</th>
+                <th className="py-2.5 px-3 text-right">Pending Balance</th>
+                <th className="py-2.5 px-3">Status</th>
+                <th className="py-2.5 px-4 text-right erp-sticky-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13.5px]">
@@ -487,7 +487,7 @@ export function CustomersView({
                         ariaLabel={`Select customer ${c.name}`}
                       />
                     </td>
-                    <td className="py-3 px-3 font-mono text-[13px] font-medium text-[#1D4ED8] whitespace-nowrap">
+                    <td className="py-3 px-3 font-mono text-[13px] font-medium text-[#1D4ED8] whitespace-nowrap erp-sticky-left">
                       <button
                         type="button"
                         onClick={() => onOpenProfile(c.id)}
