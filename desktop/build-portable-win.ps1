@@ -13,12 +13,14 @@
     .\desktop\build-portable-win.ps1 -Target installer  (single Setup EXE)
     .\desktop\build-portable-win.ps1 -Target both       (portable + Setup EXE)
     .\desktop\build-portable-win.ps1 -CleanDb           (ship fresh empty DB)
+    .\desktop\build-portable-win.ps1 -UseLocalNode      (skip download, bundle local node.exe)
 #>
 
 param(
   [ValidateSet("portable", "installer", "both")]
   [string]$Target = "portable",
-  [switch]$CleanDb
+  [switch]$CleanDb,
+  [switch]$UseLocalNode
 )
 
 Set-StrictMode -Version Latest
@@ -139,47 +141,78 @@ try {
   }
   New-Item -ItemType Directory -Force -Path $RuntimeDir, $ServerDir, $SeedDbDir, $NodeCacheDir | Out-Null
 
-  # 4. Download and extract bundled Node.js 22 win-x64 portable runtime
-  Write-Host "[4/7] Preparing bundled Node.js $NodeVersion win-x64 runtime..."
-  if (-not (Test-Path $NodeZipPath)) {
-    Write-Host "  Downloading $NodeZipUrl ..."
-    if (Test-Path $DownloadTmp) {
-      Remove-Item -Path $DownloadTmp -Force
-    }
-    $prevProgress = $ProgressPreference
-    $ProgressPreference = "SilentlyContinue"
-    try {
-      Invoke-WebRequest -Uri $NodeZipUrl -OutFile $DownloadTmp -UseBasicParsing
-    } finally {
-      $ProgressPreference = $prevProgress
-    }
-    Move-Item -Path $DownloadTmp -Destination $NodeZipPath -Force
-  } else {
-    Write-Host "  Using cached archive: $NodeZipPath"
-  }
-
-  if (Test-Path $TempExtract) {
-    Remove-Item -Path $TempExtract -Recurse -Force
-  }
-  try {
-    Expand-Archive -Path $NodeZipPath -DestinationPath $TempExtract -Force
-  } catch {
-    if (Test-Path $NodeZipPath) {
-      Remove-Item -Path $NodeZipPath -Force
-    }
-    throw "Failed to extract $NodeZipName (corrupted cache deleted). Re-run to download again. Details: $($_.Exception.Message)"
-  }
-
-  $ExtractedNode = Join-Path $TempExtract "node-$NodeVersion-win-x64\node.exe"
-  if (-not (Test-Path $ExtractedNode)) {
-    throw "Could not find node.exe inside extracted archive $NodeZipName."
-  }
+  # 4. Prepare bundled Node.js 22+ win-x64 portable runtime (with automatic offline fallback)
+  Write-Host "[4/7] Preparing bundled Node.js win-x64 runtime..."
   $BundledNode = Join-Path $RuntimeDir "node.exe"
-  Copy-Item -Path $ExtractedNode -Destination $BundledNode -Force
-  Remove-Item -Path $TempExtract -Recurse -Force
+  $UseDownloadedRuntime = $false
+
+  if (-not $UseLocalNode) {
+    if (Test-Path $NodeZipPath) {
+      Write-Host "  Using cached archive: $NodeZipPath"
+      $UseDownloadedRuntime = $true
+    } else {
+      Write-Host "  Downloading $NodeZipUrl ..."
+      if (Test-Path $DownloadTmp) {
+        Remove-Item -Path $DownloadTmp -Force -ErrorAction SilentlyContinue
+      }
+      $prevProgress = $ProgressPreference
+      $ProgressPreference = "SilentlyContinue"
+      try {
+        Invoke-WebRequest -Uri $NodeZipUrl -OutFile $DownloadTmp -UseBasicParsing -TimeoutSec 20
+        Move-Item -Path $DownloadTmp -Destination $NodeZipPath -Force
+        $UseDownloadedRuntime = $true
+      } catch {
+        if (Test-Path $DownloadTmp) {
+          Remove-Item -Path $DownloadTmp -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "  [WARN] Could not download Node.js $NodeVersion from nodejs.org: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "  [WARN] Falling back to build host Node.js ($nodeVer)..." -ForegroundColor Yellow
+      } finally {
+        $ProgressPreference = $prevProgress
+      }
+    }
+  } else {
+    Write-Host "  -UseLocalNode specified: bundling build host Node.js ($nodeVer)."
+  }
+
+  if ($UseDownloadedRuntime) {
+    if (Test-Path $TempExtract) {
+      Remove-Item -Path $TempExtract -Recurse -Force
+    }
+    try {
+      Expand-Archive -Path $NodeZipPath -DestinationPath $TempExtract -Force
+      $ExtractedNode = Join-Path $TempExtract "node-$NodeVersion-win-x64\node.exe"
+      if (-not (Test-Path $ExtractedNode)) {
+        throw "Could not find node.exe inside extracted archive $NodeZipName."
+      }
+      Copy-Item -Path $ExtractedNode -Destination $BundledNode -Force
+      Remove-Item -Path $TempExtract -Recurse -Force
+    } catch {
+      if (Test-Path $TempExtract) {
+        Remove-Item -Path $TempExtract -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      if (Test-Path $NodeZipPath) {
+        Remove-Item -Path $NodeZipPath -Force -ErrorAction SilentlyContinue
+      }
+      Write-Host "  [WARN] Cached archive extraction failed; falling back to build host Node.js ($nodeVer)..." -ForegroundColor Yellow
+      Copy-Item -Path $nodeExeCmd.Source -Destination $BundledNode -Force
+    }
+  } else {
+    if (-not (Test-Path $nodeExeCmd.Source)) {
+      throw "Local node.exe could not be found at: $($nodeExeCmd.Source)"
+    }
+    Copy-Item -Path $nodeExeCmd.Source -Destination $BundledNode -Force
+    Write-Host "  Bundled local Node.js from: $($nodeExeCmd.Source)"
+  }
 
   $bundledVer = ((& $BundledNode -v 2>&1) | Out-String).Trim()
   Write-Host "  Verified bundled sidecar runtime: $bundledVer"
+
+  $global:LASTEXITCODE = 0
+  & $BundledNode -e "import('node:sqlite').then(()=>process.exit(0)).catch((e)=>{console.error(e.message);process.exit(1);})" | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw "Bundled Node.js runtime ($bundledVer) does not support built-in node:sqlite. Install Node.js 22 LTS or newer and try again."
+  }
 
   # 5. Stage server.js, dist/, minimal production dependencies, and verified seed database snapshot
   Write-Host "[5/7] Staging backend, frontend, dependencies, and seed database..."
@@ -205,12 +238,54 @@ try {
 
   Write-Utf8NoBom -Path (Join-Path $ServerDir "package.json") -Content $ServerPkg
 
+  $ServerDepsInstalled = $false
   Push-Location $ServerDir
   try {
-    Invoke-Checked "npm install (server production deps)" { & npm install --omit=dev --no-audit --no-fund --prefer-offline }
+    $global:LASTEXITCODE = 0
+    & npm install --omit=dev --no-audit --no-fund --prefer-offline
+    if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $ServerDir "node_modules\express\package.json"))) {
+      $ServerDepsInstalled = $true
+    }
+  } catch {
+    $ServerDepsInstalled = $false
   } finally {
     Pop-Location
   }
+
+  if (-not $ServerDepsInstalled) {
+    Write-Host "  [WARN] npm install in staging failed (offline/network?). Copying server deps from root node_modules..." -ForegroundColor Yellow
+    $RootModules = Join-Path $RepoRoot "node_modules"
+    $StageModules = Join-Path $ServerDir "node_modules"
+    $CopyDepsJs = @'
+import fs from 'node:fs';
+import path from 'node:path';
+const [rootNm, dstNm] = process.argv.slice(2);
+const seen = new Set();
+const queue = ['dotenv', 'express', 'zod'];
+fs.mkdirSync(dstNm, { recursive: true });
+while (queue.length > 0) {
+  const name = queue.shift();
+  if (!name || seen.has(name)) continue;
+  const srcDir = path.join(rootNm, name);
+  const pkgPath = path.join(srcDir, 'package.json');
+  if (!fs.existsSync(pkgPath)) continue;
+  seen.add(name);
+  const dstDir = path.join(dstNm, name);
+  fs.mkdirSync(path.dirname(dstDir), { recursive: true });
+  fs.cpSync(srcDir, dstDir, { recursive: true, force: true });
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  for (const dep of Object.keys(pkg.dependencies || {})) {
+    if (!seen.has(dep)) queue.push(dep);
+  }
+}
+console.log('[copy-deps] Copied ' + seen.size + ' packages to staging node_modules.');
+'@
+    $CopyDepsScript = Join-Path $StageDir "copy-deps.mjs"
+    Write-Utf8NoBom -Path $CopyDepsScript -Content $CopyDepsJs
+    Invoke-Checked "Offline copy of server production deps" { & $BundledNode $CopyDepsScript $RootModules $StageModules }
+    Remove-Item -Path $CopyDepsScript -Force -ErrorAction SilentlyContinue
+  }
+
   if (-not (Test-Path (Join-Path $ServerDir "node_modules\express\package.json"))) {
     throw "Server production dependency install incomplete: missing express in $ServerDir\node_modules."
   }
