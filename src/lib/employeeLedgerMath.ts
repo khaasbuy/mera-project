@@ -443,7 +443,7 @@ export function buildEmployeeDailyLedger(params: {
       const hrs = round2(resolved.overtimeMinutes / 60);
       const isHoliday = status === 'Holiday' || isWeeklyHoliday(dt, policy.weeklyHolidays);
       const otRate = isHoliday ? rates.holidayOtRate : rates.normalOtRate;
-      const otAmt = round2((resolved.overtimeMinutes / 60) * otRate);
+      const otAmt = round2(hrs * otRate);
       if (otAmt > 0) {
         totalOtMinutes += resolved.overtimeMinutes;
         totalOtAmount = round2(totalOtAmount + otAmt);

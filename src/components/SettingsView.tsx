@@ -784,18 +784,107 @@ export function SettingsView({
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Monthly Working Days</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={31}
-                        step={1}
-                        value={form.salary_working_days ?? '26'}
-                        onChange={(e) => setForm({ ...form, salary_working_days: e.target.value })}
-                        className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
-                      />
+                  </div>
+
+                  {/* Salary, Overtime, Late & Leave Calculation Rules */}
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-[13.5px] font-semibold text-[#172554]">Salary Calculation Rules (Editable Defaults)</h4>
+                        <p className="text-[12px] text-slate-500">
+                          Defaults: Monthly ÷ 30 = Daily Salary · Daily ÷ 6 = OT Rate/hr · Daily ÷ 8 = Late Rate/hr · 1 Day = Unpaid Leave Deduction. Changing values here automatically updates all future calculations without overwriting individually customized employees.
+                        </p>
+                      </div>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div>
+                        <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Monthly Salary Divisor</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          step={1}
+                          value={form.salary_working_days ?? '30'}
+                          onChange={(e) => setForm({ ...form, salary_working_days: e.target.value })}
+                          className="w-full px-3 py-2 text-[13.5px] font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">Daily = Monthly ÷ {Number(form.salary_working_days || 30)} (default: 30)</p>
+                      </div>
+                      <div>
+                        <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Overtime Divisor</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={24}
+                          step={0.5}
+                          value={form.overtime_divisor ?? '6'}
+                          onChange={(e) => setForm({ ...form, overtime_divisor: e.target.value })}
+                          className="w-full px-3 py-2 text-[13.5px] font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">OT / hr = Daily ÷ {Number(form.overtime_divisor ?? 6)} (default: 6)</p>
+                      </div>
+                      <div>
+                        <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Late Deduction Divisor</label>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={24}
+                          step={0.5}
+                          value={form.late_deduction_divisor ?? '8'}
+                          onChange={(e) => setForm({ ...form, late_deduction_divisor: e.target.value })}
+                          className="w-full px-3 py-2 text-[13.5px] font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">Late / hr = Daily ÷ {Number(form.late_deduction_divisor || 8)} (default: 8)</p>
+                      </div>
+                      <div>
+                        <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Leave Deduction (Days)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={5}
+                          step={0.5}
+                          value={form.leave_deduction_days ?? '1'}
+                          onChange={(e) => setForm({ ...form, leave_deduction_days: e.target.value })}
+                          className="w-full px-3 py-2 text-[13.5px] font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">Unpaid leave = {Number(form.leave_deduction_days ?? 1)} × Daily (default: 1)</p>
+                      </div>
+                    </div>
+                    {(() => {
+                      const sDiv = Math.max(1, Number(form.salary_working_days || 30) || 30);
+                      const oDiv = form.overtime_divisor !== undefined && form.overtime_divisor !== '' ? Number(form.overtime_divisor) : 6;
+                      const lDiv = Math.max(0.5, Number(form.late_deduction_divisor || 8) || 8);
+                      const leaveFactor = Math.max(0, Number(form.leave_deduction_days ?? 1));
+                      const dailyEx = Math.round((52000 / sDiv) * 100) / 100;
+                      const otHrEx = Math.round((oDiv > 0 ? (52000 / sDiv) / oDiv : ((52000 / sDiv) / Math.max(1, Number(form.attendance_standard_hours || 8))) * Number(form.overtime_normal_multiplier || 1)) * 100) / 100;
+                      const lateHrEx = Math.round(((52000 / sDiv) / lDiv) * 100) / 100;
+                      const ot14Ex = Math.round(otHrEx * 14 * 100) / 100;
+                      const leaveEx = Math.round(dailyEx * leaveFactor * 100) / 100;
+                      return (
+                        <div className="pt-2.5 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-5 gap-3 text-[12px]">
+                          <div>
+                            <span className="text-slate-500 block">Daily ({currency} 52,000 ÷ {sDiv})</span>
+                            <span className="font-mono tabular-nums font-bold text-[#172554]">{currency} {dailyEx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">OT Rate / hr (÷ {oDiv})</span>
+                            <span className="font-mono tabular-nums font-bold text-emerald-700">{currency} {otHrEx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">14h OT Total</span>
+                            <span className="font-mono tabular-nums font-bold text-emerald-700">{currency} {ot14Ex.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Late Rate / hr (÷ {lDiv})</span>
+                            <span className="font-mono tabular-nums font-bold text-rose-700">{currency} {lateHrEx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">1 Unpaid Leave ({leaveFactor}×)</span>
+                            <span className="font-mono tabular-nums font-bold text-rose-700">{currency} {leaveEx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div>
@@ -895,7 +984,7 @@ export function SettingsView({
                     <div>
                       <h3 className="text-[15px] font-semibold text-slate-900">Late Arrival &amp; Deduction Rules</h3>
                       <p className="text-[12.5px] text-slate-500 mt-0.5">
-                        Configure authorized late deductions applied after the grace period in compliance with company policy and labour laws.
+                        Auto late hourly rate uses Daily Salary ÷ Late Deduction Divisor (default: 8). You may also override with fixed rates below.
                       </p>
                     </div>
                     <label className="inline-flex items-center gap-2 text-[13px] font-medium text-slate-700 cursor-pointer">
@@ -917,8 +1006,8 @@ export function SettingsView({
                         onChange={(e) => setForm({ ...form, late_deduction_mode: e.target.value as CompanySettings['late_deduction_mode'] })}
                         className="w-full px-3 py-2 text-[13.5px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
                       >
+                        <option value="per_hour">Per Hour (pro-rated by minutes)</option>
                         <option value="per_minute">Per Minute</option>
-                        <option value="per_hour">Per Hour (rounded up)</option>
                         <option value="repeated_late">Repeated Late Penalty</option>
                         <option value="none">No Late Deduction</option>
                       </select>
@@ -933,7 +1022,7 @@ export function SettingsView({
                         onChange={(e) => setForm({ ...form, late_rate_per_minute: e.target.value })}
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
                       />
-                      <p className="text-[11px] text-slate-500 mt-1">0 = auto from hourly rate / 60</p>
+                      <p className="text-[11px] text-slate-500 mt-1">0 = auto from Daily ÷ Late Divisor ÷ 60</p>
                     </div>
                     <div>
                       <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Rate per Hour ({currency})</label>
@@ -945,7 +1034,7 @@ export function SettingsView({
                         onChange={(e) => setForm({ ...form, late_rate_per_hour: e.target.value })}
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
                       />
-                      <p className="text-[11px] text-slate-500 mt-1">0 = auto from employee hourly rate</p>
+                      <p className="text-[11px] text-slate-500 mt-1">0 = auto from Daily ÷ Late Divisor</p>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
@@ -981,7 +1070,7 @@ export function SettingsView({
                     <div>
                       <h3 className="text-[15px] font-semibold text-slate-900">Overtime Rates &amp; Approval Policy</h3>
                       <p className="text-[12.5px] text-slate-500 mt-0.5">
-                        Default 2.0× hourly rate aligns with Pakistani labour law (Factories Act 1934). Separate rates apply for normal days vs weekly/public holidays.
+                        Default Overtime Hourly Rate = Daily Salary ÷ Overtime Divisor (default: 6). Set Overtime Divisor to 0 to use legacy multiplier mode instead.
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-4">
@@ -1013,7 +1102,7 @@ export function SettingsView({
                         min={0}
                         max={10}
                         step={0.25}
-                        value={form.overtime_normal_multiplier ?? '2'}
+                        value={form.overtime_normal_multiplier ?? '1'}
                         onChange={(e) => setForm({ ...form, overtime_normal_multiplier: e.target.value })}
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
                       />
@@ -1025,7 +1114,7 @@ export function SettingsView({
                         min={0}
                         max={10}
                         step={0.25}
-                        value={form.overtime_holiday_multiplier ?? '2'}
+                        value={form.overtime_holiday_multiplier ?? '1'}
                         onChange={(e) => setForm({ ...form, overtime_holiday_multiplier: e.target.value })}
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
                       />
@@ -1040,7 +1129,7 @@ export function SettingsView({
                         onChange={(e) => setForm({ ...form, overtime_normal_rate_override: e.target.value })}
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
                       />
-                      <p className="text-[11px] text-slate-500 mt-1">0 = use multiplier</p>
+                      <p className="text-[11px] text-slate-500 mt-1">0 = use OT Divisor / multiplier</p>
                     </div>
                     <div>
                       <label className="block text-[13px] font-medium text-slate-700 mb-1.5">Holiday OT Flat Rate ({currency}/hr)</label>
@@ -1052,7 +1141,7 @@ export function SettingsView({
                         onChange={(e) => setForm({ ...form, overtime_holiday_rate_override: e.target.value })}
                         className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
                       />
-                      <p className="text-[11px] text-slate-500 mt-1">0 = use multiplier</p>
+                      <p className="text-[11px] text-slate-500 mt-1">0 = use OT Divisor / multiplier</p>
                     </div>
                   </div>
                 </div>

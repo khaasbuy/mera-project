@@ -1245,6 +1245,7 @@ function SalarySlipPrintView({ salary, settings }: { salary: SalaryPayment; sett
     (isDaily ? 0 : absentHalfDed) +
     otherDed +
     Number(salary.advance_amount || 0) +
+    Number(salary.loan_deduction || 0) +
     Number(salary.deductions || 0) +
     (manualAdj < 0 ? Math.abs(manualAdj) : 0);
   const netPayable =
@@ -1308,6 +1309,9 @@ function SalarySlipPrintView({ salary, settings }: { salary: SalaryPayment; sett
   }
   if (Number(salary.advance_amount || 0) > 0) {
     tableRows.push(['Advance Adjusted', '—', formatCurrency(salary.advance_amount || 0, currency)]);
+  }
+  if (Number(salary.loan_deduction || 0) > 0) {
+    tableRows.push(['Loan Installment', '—', formatCurrency(salary.loan_deduction || 0, currency)]);
   }
   if (otherDed > 0 || Number(salary.deductions || 0) > 0) {
     tableRows.push(['Other Deductions', '—', formatCurrency(otherDed + Number(salary.deductions || 0), currency)]);

@@ -21,6 +21,11 @@ import { getDemoDataStatus, removeDemoData, seedDemoData } from './demoData';
 import { registerBulkRoutes } from './bulkRoutes';
 import { registerHrPayrollRoutes } from './hrPayrollRoutes';
 import {
+  applyLoanDeductionForConfirmedSalary,
+  getEmployeeActiveLoan,
+  registerEmployeeLoanRoutes,
+} from './employeeLoanRoutes';
+import {
   blobToDataUrl,
   diffProfileFields,
   normalizeEmploymentStatus,
@@ -95,6 +100,11 @@ import {
   toMonthKey,
   type EmployeeScheduleLike,
 } from '../src/lib/attendanceMath';
+import {
+  computePolicySalary,
+  extractGlobalPayrollSettings,
+  resolveEmployeePolicy,
+} from '../src/lib/payrollPolicy';
 import {
   buildCustomerLedger,
   buildSupplierLedger,
@@ -4692,15 +4702,26 @@ export function createApiRouter(): Router {
         const empStatus = parsed.data.employment_status ?? (parsed.data.is_active ? 'Active' : 'Inactive');
         const syncedActive = statusToIsActive(empStatus, parsed.data.is_active);
 
+        const hasInitPolicy =
+          parsed.data.custom_policy_enabled === 1 ||
+          parsed.data.working_days_per_month != null ||
+          parsed.data.overtime_divisor != null ||
+          parsed.data.late_deduction_divisor != null ||
+          parsed.data.paid_leave_deducts_salary != null ||
+          parsed.data.unpaid_leave_deducts_daily != null;
+        const initCustomPolicy = hasInitPolicy ? 1 : 0;
+
         const info = tx
           .prepare(
             `INSERT INTO employees (
                employee_code, full_name, father_name, designation, department, phone, email, cnic, date_of_birth, address,
                monthly_salary, salary_type, emergency_contact, notes, joining_date, is_active, employment_status,
                custom_schedule_enabled, shift_start_time, shift_end_time,
-               break_duration_minutes, grace_period_minutes, standard_working_hours
+               break_duration_minutes, grace_period_minutes, standard_working_hours,
+               custom_policy_enabled, working_days_per_month, overtime_divisor, late_deduction_divisor,
+               paid_leave_deducts_salary, unpaid_leave_deducts_daily
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             code, parsed.data.full_name, parsed.data.father_name ?? '', parsed.data.designation, parsed.data.department,
@@ -4712,7 +4733,13 @@ export function createApiRouter(): Router {
             parsed.data.shift_end_time ?? '',
             parsed.data.break_duration_minutes ?? null,
             parsed.data.grace_period_minutes ?? null,
-            parsed.data.standard_working_hours ?? null
+            parsed.data.standard_working_hours ?? null,
+            initCustomPolicy,
+            initCustomPolicy ? (parsed.data.working_days_per_month ?? null) : null,
+            initCustomPolicy ? (parsed.data.overtime_divisor ?? null) : null,
+            initCustomPolicy ? (parsed.data.late_deduction_divisor ?? null) : null,
+            initCustomPolicy ? (parsed.data.paid_leave_deducts_salary ?? null) : null,
+            initCustomPolicy ? (parsed.data.unpaid_leave_deducts_daily ?? null) : null
           );
         const newId = Number(info.lastInsertRowid);
         const adminName = req.authUser?.username || 'system';
@@ -5450,7 +5477,73 @@ export function createApiRouter(): Router {
         `Marked ${String(emp.full_name)} as ${parsed.data.status}${leaveType !== 'None' ? ` (${leaveType})` : ''} on ${parsed.data.attendance_date}${editReason ? ` — Reason: ${editReason}` : ''}`
       );
     }
-    res.status(200).json({ record: saved, metrics });
+    // Recalculate unlocked Draft salary record (if any) so payroll stays in sync
+    let draftPayrollRecalculated = false;
+    const draftSal = db
+      .prepare(
+        `SELECT * FROM salary_payments
+         WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'
+         LIMIT 1`
+      )
+      .get(parsed.data.employee_id, monthKeyForLock) as Record<string, unknown> | undefined;
+    if (draftSal) {
+      try {
+        const empFull = emp as unknown as EmployeeScheduleLike & { id: number; salary_type: string; monthly_salary: number };
+        const comp = resolveSalaryComputation(
+          db,
+          {
+            employee_id: parsed.data.employee_id,
+            month_label: String(draftSal.month_label || ''),
+            month_key: monthKeyForLock,
+            salary_type: (draftSal.salary_type as 'Monthly' | 'Daily' | 'Hourly' | 'Contract') || undefined,
+            working_days: Number(draftSal.working_days || 30) || undefined,
+            base_salary: Number(draftSal.base_salary || empFull.monthly_salary || 0),
+            late_deduction: Number(draftSal.late_deduction_manual || 0) === 1 ? Number(draftSal.late_deduction || 0) : undefined,
+            late_deduction_manual: Number(draftSal.late_deduction_manual || 0) === 1,
+            ot_amount: Number(draftSal.ot_manual || 0) === 1 ? Number(draftSal.ot_amount || 0) : undefined,
+            ot_manual: Number(draftSal.ot_manual || 0) === 1,
+            leave_deduction: Number(draftSal.leave_deduction_manual || 0) === 1 ? Number(draftSal.leave_deduction || 0) : undefined,
+            leave_deduction_manual: Number(draftSal.leave_deduction_manual || 0) === 1,
+            other_allowances: Number(draftSal.other_allowances || 0),
+            other_deductions: Number(draftSal.other_deductions || 0),
+            advance_amount: Number(draftSal.advance_amount || 0),
+            deductions: Number(draftSal.deductions || 0),
+            bonus: Number(draftSal.bonus || 0),
+            manual_adjustment: Number(draftSal.manual_adjustment || 0),
+            adjustment_reason: String(draftSal.adjustment_reason || ''),
+            recalculate_from_attendance: true,
+            use_advanced_formula: true,
+            amount: Number(draftSal.amount || 0),
+            payment_date: String(draftSal.payment_date || new Date().toISOString().slice(0, 10)),
+            payment_method: String(draftSal.payment_method || 'Bank Transfer'),
+            notes: String(draftSal.notes || ''),
+          },
+          empFull
+        );
+        db.prepare(
+          `UPDATE salary_payments
+           SET present_days = ?, absent_days = ?, half_days = ?, paid_leave_days = ?, unpaid_leave_days = ?, holiday_days = ?,
+               late_minutes = ?, late_deduction_rate = ?, late_deduction = ?,
+               ot_hours = ?, ot_rate = ?, ot_amount = ?,
+               leave_deduction = ?, attendance_deduction = ?, calculated_payable = ?,
+               net_salary = ?, remaining_salary = ?, status = ?, policy_snapshot_json = ?, updated_at = datetime('now')
+           WHERE id = ? AND COALESCE(is_locked, 0) = 0`
+        ).run(
+          comp.presentDays, comp.absentDays, comp.halfDays, comp.paidLeaveDays, comp.unpaidLeaveDays, comp.holidayDays,
+          comp.lateMinutes, comp.lateDeductionRate, comp.lateDeduction,
+          comp.otHours, comp.otRate, comp.otAmount,
+          comp.leaveDeduction, comp.attendanceDeduction, comp.calculatedPayable,
+          comp.netSalary, comp.remainingSalary, comp.status,
+          comp.policySnapshotJson || String(draftSal.policy_snapshot_json || '{}'),
+          Number(draftSal.id)
+        );
+        draftPayrollRecalculated = true;
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    res.status(200).json({ record: saved, metrics, draft_payroll_recalculated: draftPayrollRecalculated });
   });
 
   router.post('/attendance/bulk', requireAnyPermission(['attendance.manage', 'employees.manage']), (req: Request, res: Response) => {
@@ -5482,10 +5575,20 @@ export function createApiRouter(): Router {
              marked_by = excluded.marked_by,
              updated_at = datetime('now')`
         );
+        const bulkMonthKey = parsed.data.attendance_date.slice(0, 7);
+        const lockedCheck = tx.prepare(
+          `SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`
+        );
         let count = 0;
+        const skippedLockedIds: number[] = [];
+        const touchedEmps: Array<EmployeeScheduleLike & { id: number; salary_type: string; monthly_salary: number }> = [];
         for (const entry of parsed.data.entries) {
-          const emp = getEmp.get(entry.employee_id) as EmployeeScheduleLike | undefined;
+          const emp = getEmp.get(entry.employee_id) as (EmployeeScheduleLike & { id: number; salary_type: string; monthly_salary: number }) | undefined;
           if (!emp) continue;
+          if (lockedCheck.get(entry.employee_id, bulkMonthKey)) {
+            skippedLockedIds.push(entry.employee_id);
+            continue;
+          }
           const leaveType = normalizeLeaveType(entry.status, entry.leave_type);
           const clearTimes = entry.status === 'Absent' || entry.status === 'Leave' || entry.status === 'Holiday';
           const ci = clearTimes ? '' : entry.check_in;
@@ -5512,14 +5615,77 @@ export function createApiRouter(): Router {
             entry.notes,
             actor
           );
+          touchedEmps.push(emp);
           count += 1;
         }
-        if (req.authUser) {
-          writeAuditLog(req.authUser, 'BULK_UPSERT', 'Attendance', parsed.data.attendance_date, `Saved attendance for ${count} employee(s) on ${parsed.data.attendance_date}`);
+        // Recalculate unlocked Draft salary records for touched employees
+        const getDraft = tx.prepare(
+          `SELECT * FROM salary_payments
+           WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'
+           LIMIT 1`
+        );
+        for (const emp of touchedEmps) {
+          const draftSal = getDraft.get(emp.id, bulkMonthKey) as Record<string, unknown> | undefined;
+          if (!draftSal) continue;
+          try {
+            const comp = resolveSalaryComputation(
+              tx,
+              {
+                employee_id: emp.id,
+                month_label: String(draftSal.month_label || ''),
+                month_key: bulkMonthKey,
+                salary_type: (draftSal.salary_type as 'Monthly' | 'Daily' | 'Hourly' | 'Contract') || undefined,
+                working_days: Number(draftSal.working_days || 30) || undefined,
+                base_salary: Number(draftSal.base_salary || emp.monthly_salary || 0),
+                late_deduction: Number(draftSal.late_deduction_manual || 0) === 1 ? Number(draftSal.late_deduction || 0) : undefined,
+                late_deduction_manual: Number(draftSal.late_deduction_manual || 0) === 1,
+                ot_amount: Number(draftSal.ot_manual || 0) === 1 ? Number(draftSal.ot_amount || 0) : undefined,
+                ot_manual: Number(draftSal.ot_manual || 0) === 1,
+                leave_deduction: Number(draftSal.leave_deduction_manual || 0) === 1 ? Number(draftSal.leave_deduction || 0) : undefined,
+                leave_deduction_manual: Number(draftSal.leave_deduction_manual || 0) === 1,
+                other_allowances: Number(draftSal.other_allowances || 0),
+                other_deductions: Number(draftSal.other_deductions || 0),
+                advance_amount: Number(draftSal.advance_amount || 0),
+                deductions: Number(draftSal.deductions || 0),
+                bonus: Number(draftSal.bonus || 0),
+                manual_adjustment: Number(draftSal.manual_adjustment || 0),
+                adjustment_reason: String(draftSal.adjustment_reason || ''),
+                recalculate_from_attendance: true,
+                use_advanced_formula: true,
+                amount: Number(draftSal.amount || 0),
+                payment_date: String(draftSal.payment_date || new Date().toISOString().slice(0, 10)),
+                payment_method: String(draftSal.payment_method || 'Bank Transfer'),
+                notes: String(draftSal.notes || ''),
+              },
+              emp
+            );
+            tx.prepare(
+              `UPDATE salary_payments
+               SET present_days = ?, absent_days = ?, half_days = ?, paid_leave_days = ?, unpaid_leave_days = ?, holiday_days = ?,
+                   late_minutes = ?, late_deduction_rate = ?, late_deduction = ?,
+                   ot_hours = ?, ot_rate = ?, ot_amount = ?,
+                   leave_deduction = ?, attendance_deduction = ?, calculated_payable = ?,
+                   net_salary = ?, remaining_salary = ?, status = ?, policy_snapshot_json = ?, updated_at = datetime('now')
+               WHERE id = ? AND COALESCE(is_locked, 0) = 0`
+            ).run(
+              comp.presentDays, comp.absentDays, comp.halfDays, comp.paidLeaveDays, comp.unpaidLeaveDays, comp.holidayDays,
+              comp.lateMinutes, comp.lateDeductionRate, comp.lateDeduction,
+              comp.otHours, comp.otRate, comp.otAmount,
+              comp.leaveDeduction, comp.attendanceDeduction, comp.calculatedPayable,
+              comp.netSalary, comp.remainingSalary, comp.status,
+              comp.policySnapshotJson || String(draftSal.policy_snapshot_json || '{}'),
+              Number(draftSal.id)
+            );
+          } catch {
+            // Non-fatal
+          }
         }
-        return count;
+        if (req.authUser) {
+          writeAuditLog(req.authUser, 'BULK_UPSERT', 'Attendance', parsed.data.attendance_date, `Saved attendance for ${count} employee(s) on ${parsed.data.attendance_date}${skippedLockedIds.length ? ` (skipped ${skippedLockedIds.length} locked)` : ''}`);
+        }
+        return { count, skippedLocked: skippedLockedIds.length };
       });
-      res.json({ saved: savedCount, date: parsed.data.attendance_date });
+      res.json({ saved: savedCount.count, skipped_locked: savedCount.skippedLocked, date: parsed.data.attendance_date });
     } catch {
       res.status(500).json({ error: 'Failed to save bulk attendance records.' });
     }
@@ -5630,6 +5796,85 @@ export function createApiRouter(): Router {
       });
     }
 
+    // Recalculate unlocked Draft salary record (if any) so payroll stays in sync without duplicates
+    let draftPayrollRecalculated = false;
+    const draftSal = db
+      .prepare(
+        `SELECT * FROM salary_payments
+         WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'
+         LIMIT 1`
+      )
+      .get(existing.employee_id, monthKeyForLock) as Record<string, unknown> | undefined;
+    if (draftSal && emp) {
+      try {
+        const empFull = emp as unknown as EmployeeScheduleLike & { id: number; salary_type: string; monthly_salary: number };
+        const comp = resolveSalaryComputation(
+          db,
+          {
+            employee_id: existing.employee_id,
+            month_label: String(draftSal.month_label || ''),
+            month_key: monthKeyForLock,
+            salary_type: (draftSal.salary_type as 'Monthly' | 'Daily' | 'Hourly' | 'Contract') || undefined,
+            working_days: Number(draftSal.working_days || 30) || undefined,
+            base_salary: Number(draftSal.base_salary || empFull.monthly_salary || 0),
+            late_deduction: Number(draftSal.late_deduction_manual || 0) === 1 ? Number(draftSal.late_deduction || 0) : undefined,
+            late_deduction_manual: Number(draftSal.late_deduction_manual || 0) === 1,
+            ot_amount: Number(draftSal.ot_manual || 0) === 1 ? Number(draftSal.ot_amount || 0) : undefined,
+            ot_manual: Number(draftSal.ot_manual || 0) === 1,
+            leave_deduction: Number(draftSal.leave_deduction_manual || 0) === 1 ? Number(draftSal.leave_deduction || 0) : undefined,
+            leave_deduction_manual: Number(draftSal.leave_deduction_manual || 0) === 1,
+            other_allowances: Number(draftSal.other_allowances || 0),
+            other_deductions: Number(draftSal.other_deductions || 0),
+            advance_amount: Number(draftSal.advance_amount || 0),
+            deductions: Number(draftSal.deductions || 0),
+            bonus: Number(draftSal.bonus || 0),
+            manual_adjustment: Number(draftSal.manual_adjustment || 0),
+            adjustment_reason: String(draftSal.adjustment_reason || ''),
+            recalculate_from_attendance: true,
+            use_advanced_formula: true,
+            amount: Number(draftSal.amount || 0),
+            payment_date: String(draftSal.payment_date || new Date().toISOString().slice(0, 10)),
+            payment_method: String(draftSal.payment_method || 'Bank Transfer'),
+            notes: String(draftSal.notes || ''),
+          },
+          empFull
+        );
+        db.prepare(
+          `UPDATE salary_payments
+           SET present_days = ?, absent_days = ?, half_days = ?, paid_leave_days = ?, unpaid_leave_days = ?, holiday_days = ?,
+               late_minutes = ?, late_deduction_rate = ?, late_deduction = ?,
+               ot_hours = ?, ot_rate = ?, ot_amount = ?,
+               leave_deduction = ?, attendance_deduction = ?, calculated_payable = ?,
+               net_salary = ?, remaining_salary = ?, status = ?, policy_snapshot_json = ?, updated_at = datetime('now')
+           WHERE id = ? AND COALESCE(is_locked, 0) = 0`
+        ).run(
+          comp.presentDays,
+          comp.absentDays,
+          comp.halfDays,
+          comp.paidLeaveDays,
+          comp.unpaidLeaveDays,
+          comp.holidayDays,
+          comp.lateMinutes,
+          comp.lateDeductionRate,
+          comp.lateDeduction,
+          comp.otHours,
+          comp.otRate,
+          comp.otAmount,
+          comp.leaveDeduction,
+          comp.attendanceDeduction,
+          comp.calculatedPayable,
+          comp.netSalary,
+          comp.remainingSalary,
+          comp.status,
+          comp.policySnapshotJson || String(draftSal.policy_snapshot_json || '{}'),
+          Number(draftSal.id)
+        );
+        draftPayrollRecalculated = true;
+      } catch {
+        // Non-fatal: keep attendance edit successful even if draft recompute cannot run
+      }
+    }
+
     const updated = db.prepare(`SELECT * FROM attendance_records WHERE id = ?`).get(id);
     if (req.authUser) {
       writeAuditLog(
@@ -5637,10 +5882,10 @@ export function createApiRouter(): Router {
         'MANUAL_EDIT',
         'Attendance',
         String(id),
-        `Updated attendance (${existing.attendance_date}) to ${parsed.data.status}${leaveType !== 'None' ? ` (${leaveType})` : ''}${nextCheckIn ? ` In:${nextCheckIn}` : ''}${nextCheckOut ? ` Out:${nextCheckOut}` : ''}${editReason ? ` — ${editReason}` : ''}`
+        `Updated attendance (${existing.attendance_date}) to ${parsed.data.status}${leaveType !== 'None' ? ` (${leaveType})` : ''}${nextCheckIn ? ` In:${nextCheckIn}` : ''}${nextCheckOut ? ` Out:${nextCheckOut}` : ''}${editReason ? ` — ${editReason}` : ''}${draftPayrollRecalculated ? ' [Draft payroll recalculated]' : ''}`
       );
     }
-    res.json({ record: updated, metrics });
+    res.json({ record: updated, metrics, draft_payroll_recalculated: draftPayrollRecalculated });
   });
 
   router.delete('/attendance/:id', requireAnyPermission(['attendance.manage', 'employees.manage']), (req: Request, res: Response) => {
@@ -5651,6 +5896,14 @@ export function createApiRouter(): Router {
       | { id: number; employee_id: number; attendance_date: string }
       | undefined;
     if (!existing) { res.status(404).json({ error: 'Attendance record not found' }); return; }
+    const monthKeyForLock = existing.attendance_date.slice(0, 7);
+    const lockedSalary = db
+      .prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`)
+      .get(existing.employee_id, monthKeyForLock) as { id: number } | undefined;
+    if (lockedSalary) {
+      res.status(409).json({ error: `Cannot delete attendance for ${monthKeyForLock} because payroll for this employee is locked. Unlock the salary record first.` });
+      return;
+    }
     db.prepare(`DELETE FROM attendance_records WHERE id = ?`).run(id);
     if (req.authUser) {
       writeAuditLog(req.authUser, 'DELETE', 'Attendance', String(id), `Deleted attendance entry for employee #${existing.employee_id} on ${existing.attendance_date}`);
@@ -5945,74 +6198,100 @@ export function createApiRouter(): Router {
     const rawOtRate = req.query.ot_rate !== undefined && req.query.ot_rate !== '' ? Number(req.query.ot_rate) : undefined;
     const rawLateRate = req.query.late_rate_per_min !== undefined && req.query.late_rate_per_min !== '' ? Number(req.query.late_rate_per_min) : undefined;
 
-    const schedule = getEmployeeDutySchedule(emp);
-    const { summary, lateRecords } = getEmployeeMonthlyAttendanceWithMetrics(db, empId, monthKey, schedule);
-    const otHours = Math.round(((summary.totalOvertimeMinutes || 0) / 60) * 100) / 100;
+    const settingsRows = db
+      .prepare(`SELECT setting_key, setting_value FROM company_settings`)
+      .all() as Array<{ setting_key: string; setting_value: string }>;
+    const sMap: Record<string, string> = {};
+    for (const r of settingsRows) sMap[r.setting_key] = r.setting_value;
+    const globals = extractGlobalPayrollSettings(sMap);
+    const basePolicy = resolveEmployeePolicy(
+      emp as unknown as Parameters<typeof resolveEmployeePolicy>[0],
+      globals
+    );
+    const effectivePolicy = {
+      ...basePolicy,
+      workingDays: Number.isFinite(rawWorkingDays) && rawWorkingDays >= 1 && rawWorkingDays <= 31 ? Math.floor(rawWorkingDays) : basePolicy.workingDays,
+      lateRatePerMinute: Number.isFinite(rawLateRate) && Number(rawLateRate) >= 0 ? Number(rawLateRate) : basePolicy.lateRatePerMinute,
+    };
 
-    const adv = calculateAdvancedSalary({
-      salaryType: emp.salary_type || 'Monthly',
+    const { summary, lateRecords } = getEmployeeMonthlyAttendanceWithMetrics(db, empId, monthKey, effectivePolicy);
+    const otHours = Math.round(((summary.totalOvertimeMinutes || 0) / 60) * 100) / 100;
+    const calc = computePolicySalary({
+      salaryType: (emp.salary_type || globals.salaryDefaultType || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
       baseSalary: effectiveBase,
-      workingDays,
-      standardHours: schedule.standardHours,
+      policy: effectivePolicy,
       presentDays: summary.presentDays,
       absentDays: summary.absentDays,
       halfDays: summary.halfDays,
       paidLeaveDays: summary.paidLeaveDays,
       unpaidLeaveDays: summary.unpaidLeaveDays,
       holidayDays: summary.holidayDays,
+      totalWorkMinutes: summary.totalWorkMinutes,
+      lateDays: summary.lateDays,
       lateMinutes: summary.totalLateMinutes || 0,
-      lateDeductionRate: Number.isFinite(rawLateRate) && Number(rawLateRate) >= 0 ? Number(rawLateRate) : undefined,
-      otHours,
-      otRate: Number.isFinite(rawOtRate) && Number(rawOtRate) >= 0 ? Number(rawOtRate) : undefined,
+      normalOtHours: otHours,
+      normalOtRateOverride: Number.isFinite(rawOtRate) && Number(rawOtRate) > 0 ? Number(rawOtRate) : null,
+      holidayOtHours: 0,
+      bonus: 0,
+      otherAllowances: 0,
+      advanceAmount: 0,
+      otherDeductions: 0,
+      manualAdjustment: 0,
       paidAmount: 0,
     });
+    const attDedTotal = Math.round((calc.lateDeduction + calc.leaveDeduction + calc.absentHalfDeduction) * 100) / 100;
+    const unpaidDayUnits = Math.round((summary.absentDays + summary.unpaidLeaveDays + summary.halfDays * effectivePolicy.halfDayDeductionFactor) * 100) / 100;
 
     res.json({
       employee_id: emp.id,
       month: monthKey,
       month_label: monthKeyToLabel(monthKey),
-      salary_type: adv.salaryType,
+      salary_type: calc.rates.salaryType,
       base_rate: effectiveBase,
-      working_days: workingDays,
-      standard_hours: schedule.standardHours,
+      working_days: effectivePolicy.workingDays,
+      standard_hours: effectivePolicy.standardHours,
       summary,
       late_records: lateRecords,
       defaults: {
-        dailySalary: adv.dailySalary,
-        hourlyRate: adv.hourlyRate,
-        lateRatePerMinute: adv.lateDeductionRate,
-        lateMinutes: adv.lateMinutes,
-        lateDeduction: adv.lateDeduction,
-        otHours: adv.otHours,
-        otRate: adv.otRate,
-        otAmount: adv.otAmount,
-        paidLeaveDays: adv.paidLeaveDays,
-        unpaidLeaveDays: adv.unpaidLeaveDays,
-        leaveDeduction: adv.leaveDeduction,
-        absentHalfDeduction: adv.absentHalfDeduction,
-        netSalary: adv.netSalary,
+        dailySalary: calc.rates.dailySalary,
+        hourlyRate: calc.rates.hourlyRate,
+        salaryDivisor: calc.rates.salaryDivisor,
+        overtimeDivisor: calc.rates.overtimeDivisor,
+        lateDeductionDivisor: calc.rates.lateDeductionDivisor,
+        leaveDeductionDays: effectivePolicy.leaveDeductionDays,
+        lateRatePerMinute: calc.rates.perMinuteRate,
+        lateMinutes: summary.totalLateMinutes || 0,
+        lateDeduction: calc.autoLateDeduction,
+        otHours: calc.totalOtHours,
+        otRate: calc.normalOtRate,
+        otAmount: calc.totalOtAmount,
+        paidLeaveDays: summary.paidLeaveDays,
+        unpaidLeaveDays: summary.unpaidLeaveDays,
+        leaveDeduction: calc.autoLeaveDeduction,
+        absentHalfDeduction: calc.absentHalfDeduction,
+        netSalary: calc.netSalary,
       },
       calculation: {
-        salaryType: adv.salaryType,
-        dailyRate: adv.dailySalary,
-        hourlyRate: adv.hourlyRate,
-        lateRatePerMinute: adv.lateDeductionRate,
-        effectivePaidDays: adv.effectivePaidDays,
-        unpaidDayUnits: adv.unpaidDayUnits,
-        attendanceDeduction: adv.attendanceDeduction,
-        earnedPayable: adv.earnedPayable,
-        lateMinutes: adv.lateMinutes,
-        lateDeduction: adv.lateDeduction,
-        otHours: adv.otHours,
-        otRate: adv.otRate,
-        otAmount: adv.otAmount,
-        leaveDeduction: adv.leaveDeduction,
-        absentHalfDeduction: adv.absentHalfDeduction,
-        otherAllowances: adv.otherAllowances,
-        otherDeductions: adv.otherDeductions,
-        netPayable: adv.netSalary,
-        remainingSalary: adv.remainingSalary,
-        status: adv.status,
+        salaryType: calc.rates.salaryType,
+        dailyRate: calc.rates.dailySalary,
+        hourlyRate: calc.rates.hourlyRate,
+        lateRatePerMinute: calc.rates.perMinuteRate,
+        effectivePaidDays: summary.effectivePaidDays,
+        unpaidDayUnits,
+        attendanceDeduction: attDedTotal,
+        earnedPayable: calc.earnedBase,
+        lateMinutes: summary.totalLateMinutes || 0,
+        lateDeduction: calc.lateDeduction,
+        otHours: calc.totalOtHours,
+        otRate: calc.normalOtRate,
+        otAmount: calc.totalOtAmount,
+        leaveDeduction: calc.leaveDeduction,
+        absentHalfDeduction: calc.absentHalfDeduction,
+        otherAllowances: 0,
+        otherDeductions: 0,
+        netPayable: calc.netSalary,
+        remainingSalary: calc.remainingSalary,
+        status: calc.status,
       },
     });
   });
@@ -6284,7 +6563,7 @@ export function createApiRouter(): Router {
 
   function resolveSalaryComputation(
     db: ReturnType<typeof getDb>,
-    data: z.infer<typeof salaryPaymentSchema>,
+    data: Omit<z.infer<typeof salaryPaymentSchema>, 'loan_deduction'> & { loan_deduction?: number },
     emp: EmployeeScheduleLike & { id: number; salary_type: string; monthly_salary: number }
   ) {
     const resolvedMonthKey = isValidMonthKey(data.month_key || '')
@@ -6309,6 +6588,7 @@ export function createApiRouter(): Router {
       data.leave_deduction_manual !== undefined ||
       (data.other_allowances ?? 0) > 0 ||
       (data.other_deductions ?? 0) > 0 ||
+      (data.loan_deduction ?? 0) > 0 ||
       data.paid_leave_days !== undefined ||
       data.unpaid_leave_days !== undefined;
 
@@ -6346,82 +6626,99 @@ export function createApiRouter(): Router {
       const resolvedOtHours = data.ot_hours !== undefined ? data.ot_hours : attendanceOtHours;
 
       const settingsRows = db
-        .prepare(`SELECT setting_key, setting_value FROM company_settings WHERE setting_key IN ('overtime_normal_multiplier', 'overtime_normal_rate_override', 'late_rate_per_minute', 'overtime_enabled')`)
+        .prepare(`SELECT setting_key, setting_value FROM company_settings`)
         .all() as Array<{ setting_key: string; setting_value: string }>;
       const sMap: Record<string, string> = {};
       for (const r of settingsRows) sMap[r.setting_key] = r.setting_value;
-      const otMult = Math.max(0, Number(sMap.overtime_normal_multiplier ?? 2) || 2);
-      const otOverride = Math.max(0, Number(sMap.overtime_normal_rate_override ?? 0) || 0);
-      const empRec = emp as unknown as Record<string, unknown>;
-      const customPol = Number(empRec.custom_policy_enabled || 0) === 1;
-      const effectiveOtMult = customPol && empRec.overtime_normal_multiplier != null ? Number(empRec.overtime_normal_multiplier) : otMult;
-      const effectiveOtOverride = customPol && empRec.overtime_normal_rate != null ? Number(empRec.overtime_normal_rate) : otOverride;
-      const effectiveLateOverride = customPol && empRec.late_rate_per_minute != null ? Number(empRec.late_rate_per_minute) : Math.max(0, Number(sMap.late_rate_per_minute ?? 0) || 0);
-      const baseDaily = salaryType === 'Daily' ? data.base_salary : salaryType === 'Hourly' ? data.base_salary * schedule.standardHours : data.base_salary / Math.max(1, workingDays);
-      const baseHourly = salaryType === 'Hourly' ? data.base_salary : baseDaily / Math.max(1, schedule.standardHours);
-      const autoOtRate = effectiveOtOverride > 0 ? effectiveOtOverride : Math.round(baseHourly * effectiveOtMult * 100) / 100;
-      const resolvedLateRate = data.late_deduction_rate ?? (effectiveLateOverride > 0 ? effectiveLateOverride : undefined);
-      const resolvedOtRate = data.ot_rate ?? (sMap.overtime_enabled === '0' ? 0 : autoOtRate);
+      const globals = extractGlobalPayrollSettings(sMap);
+      const basePolicy = resolveEmployeePolicy(
+        emp as unknown as Parameters<typeof resolveEmployeePolicy>[0],
+        globals
+      );
+      const effectivePolicy = {
+        ...basePolicy,
+        workingDays: data.working_days ?? basePolicy.workingDays,
+        overtimeDivisor: data.overtime_divisor ?? basePolicy.overtimeDivisor,
+        lateDeductionDivisor: data.late_deduction_divisor ?? basePolicy.lateDeductionDivisor,
+        lateDeductionMode: (data.late_deduction_mode as typeof basePolicy.lateDeductionMode) || basePolicy.lateDeductionMode,
+      };
+      const resolvedLateDays = Math.max(0, Number((data as { late_days?: number }).late_days ?? (resolvedLateMins > 0 ? 1 : 0)));
+      const requestedLoanDed = Math.max(0, Number(data.loan_deduction || 0));
+      const activeLoanForEmp = requestedLoanDed > 0 ? getEmployeeActiveLoan(db, emp.id) : null;
+      const effectiveLoanId =
+        data.loan_id !== undefined && data.loan_id !== null ? data.loan_id : activeLoanForEmp?.id ?? null;
+      const cappedLoanDed =
+        activeLoanForEmp && (!data.loan_id || Number(data.loan_id) === Number(activeLoanForEmp.id))
+          ? Math.round(Math.min(requestedLoanDed, Number(activeLoanForEmp.outstanding_balance || 0)) * 100) / 100
+          : requestedLoanDed;
 
-      const adv = calculateAdvancedSalary({
-        salaryType,
+      const policyCalc = computePolicySalary({
+        salaryType: salaryType as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
         baseSalary: data.base_salary,
-        workingDays,
-        standardHours: schedule.standardHours,
+        policy: effectivePolicy,
         presentDays: resolvedPresent,
         absentDays: resolvedAbsent,
         halfDays: resolvedHalf,
         paidLeaveDays: resolvedPaidLeave,
         unpaidLeaveDays: resolvedUnpaidLeave,
         holidayDays: resolvedHoliday,
-        hasAttendanceSync: hasAttendanceRecords || resolvedPresent > 0 || resolvedAbsent > 0 || resolvedHalf > 0 || resolvedPaidLeave > 0 || resolvedUnpaidLeave > 0 || resolvedHoliday > 0,
+        lateDays: resolvedLateDays,
         lateMinutes: resolvedLateMins,
-        lateDeductionRate: resolvedLateRate,
-        lateDeduction: data.late_deduction,
-        lateDeductionManual: data.late_deduction_manual,
-        otHours: resolvedOtHours,
-        otRate: resolvedOtRate,
-        otAmount: data.ot_amount,
-        otManual: data.ot_manual,
-        leaveDeduction: data.leave_deduction,
-        leaveDeductionManual: data.leave_deduction_manual,
+        lateDeductionOverride: data.late_deduction_manual ? (data.late_deduction ?? 0) : null,
+        normalOtHours: resolvedOtHours,
+        normalOtRateOverride: data.ot_rate !== undefined && data.ot_rate > 0 ? data.ot_rate : null,
+        holidayOtHours: 0,
+        otAmountOverride: data.ot_manual ? (data.ot_amount ?? 0) : null,
+        leaveDeductionOverride: data.leave_deduction_manual ? (data.leave_deduction ?? 0) : null,
+        bonus: data.bonus || 0,
         otherAllowances: data.other_allowances || 0,
+        advanceAmount: data.advance_amount || 0,
+        loanDeduction: cappedLoanDed,
         otherDeductions: data.other_deductions || 0,
-        bonus: data.bonus,
-        advanceAmount: data.advance_amount,
-        deductions: data.deductions,
+        legacyDeductions: data.deductions || 0,
         manualAdjustment: data.manual_adjustment || 0,
-        paidAmount: data.amount,
+        paidAmount: data.amount || 0,
+      });
+
+      const attendanceDeduction =
+        Math.round((policyCalc.lateDeduction + policyCalc.leaveDeduction + policyCalc.absentHalfDeduction) * 100) / 100;
+      const policySnapshotJson = JSON.stringify({
+        ...policyCalc.policySnapshot,
+        loan_deduction: policyCalc.loanDeduction,
       });
 
       return {
         monthKey: resolvedMonthKey,
-        salaryType: adv.salaryType,
-        workingDays,
+        salaryType: policyCalc.rates.salaryType,
+        workingDays: effectivePolicy.workingDays,
         presentDays: resolvedPresent,
         absentDays: resolvedAbsent,
         halfDays: resolvedHalf,
-        paidLeaveDays: adv.paidLeaveDays,
-        unpaidLeaveDays: adv.unpaidLeaveDays,
+        paidLeaveDays: resolvedPaidLeave,
+        unpaidLeaveDays: resolvedUnpaidLeave,
         holidayDays: resolvedHoliday,
-        lateMinutes: adv.lateMinutes,
-        lateDeductionRate: adv.lateDeductionRate,
-        lateDeduction: adv.lateDeduction,
-        lateDeductionManual: adv.lateDeductionManual ? 1 : 0,
-        otHours: adv.otHours,
-        otRate: adv.otRate,
-        otAmount: adv.otAmount,
-        otManual: adv.otManual ? 1 : 0,
-        leaveDeduction: adv.leaveDeduction,
-        leaveDeductionManual: adv.leaveDeductionManual ? 1 : 0,
-        otherAllowances: adv.otherAllowances,
-        otherDeductions: adv.otherDeductions,
-        attendanceDeduction: adv.attendanceDeduction,
-        calculatedPayable: adv.earnedPayable,
+        lateMinutes: resolvedLateMins,
+        lateDeductionRate: policyCalc.lateDeductionRate,
+        lateDeduction: policyCalc.lateDeduction,
+        lateDeductionManual: data.late_deduction_manual ? 1 : 0,
+        otHours: policyCalc.totalOtHours,
+        otRate: policyCalc.normalOtRate,
+        otAmount: policyCalc.totalOtAmount,
+        otManual: data.ot_manual ? 1 : 0,
+        leaveDeduction: policyCalc.leaveDeduction,
+        leaveDeductionManual: data.leave_deduction_manual ? 1 : 0,
+        otherAllowances: Math.max(0, data.other_allowances || 0),
+        otherDeductions: Math.max(0, data.other_deductions || 0),
+        loanId: effectiveLoanId,
+        loanDeduction: policyCalc.loanDeduction,
+        loanDeductionManual: data.loan_deduction_manual ? 1 : 0,
+        attendanceDeduction,
+        calculatedPayable: policyCalc.earnedBase,
         manualAdjustment: data.manual_adjustment || 0,
-        netSalary: adv.netSalary,
-        remainingSalary: adv.remainingSalary,
-        status: adv.status,
+        netSalary: policyCalc.netSalary,
+        remainingSalary: policyCalc.remainingSalary,
+        status: policyCalc.status,
+        policySnapshotJson,
       };
     }
 
@@ -6475,12 +6772,22 @@ export function createApiRouter(): Router {
         leaveDeductionManual: 0,
         otherAllowances: 0,
         otherDeductions: 0,
+        loanId: null as number | null,
+        loanDeduction: 0,
+        loanDeductionManual: 0,
         attendanceDeduction: attCalc.attendanceDeduction,
         calculatedPayable: attCalc.earnedPayable,
         manualAdjustment: data.manual_adjustment || 0,
         netSalary: attCalc.netPayable,
         remainingSalary: attCalc.remainingSalary,
         status: attCalc.status,
+        policySnapshotJson: JSON.stringify({
+          captured_at: new Date().toISOString(),
+          salary_type: attCalc.salaryType,
+          working_days: workingDays,
+          salary_divisor: workingDays,
+          daily_salary: attCalc.dailyRate,
+        }),
       };
     }
 
@@ -6513,12 +6820,21 @@ export function createApiRouter(): Router {
       leaveDeductionManual: 0,
       otherAllowances: 0,
       otherDeductions: 0,
+      loanId: null as number | null,
+      loanDeduction: 0,
+      loanDeductionManual: 0,
       attendanceDeduction: 0,
       calculatedPayable: data.base_salary,
       manualAdjustment: data.manual_adjustment || 0,
       netSalary: legacy.netPayable,
       remainingSalary: legacy.remainingSalary,
       status: legacy.status,
+      policySnapshotJson: JSON.stringify({
+        captured_at: new Date().toISOString(),
+        salary_type: salaryType,
+        working_days: workingDays,
+        salary_divisor: workingDays,
+      }),
     };
   }
 
@@ -6559,9 +6875,9 @@ export function createApiRouter(): Router {
               leave_deduction, leave_deduction_manual,
               other_allowances, other_deductions,
               attendance_deduction, calculated_payable, manual_adjustment, adjustment_reason,
-              base_salary, advance_amount, deductions, bonus, net_salary, amount, remaining_salary,
-              payment_date, payment_method, status, approval_status, notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, datetime('now'))`
+              base_salary, advance_amount, loan_id, loan_deduction, loan_deduction_manual, deductions, bonus, net_salary, amount, remaining_salary,
+              payment_date, payment_method, status, approval_status, policy_snapshot_json, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, ?, datetime('now'))`
           )
           .run(
             parsed.data.employee_id,
@@ -6601,6 +6917,9 @@ export function createApiRouter(): Router {
             parsed.data.adjustment_reason || '',
             parsed.data.base_salary,
             parsed.data.advance_amount,
+            comp.loanId,
+            comp.loanDeduction,
+            comp.loanDeductionManual,
             parsed.data.deductions,
             parsed.data.bonus,
             comp.netSalary,
@@ -6609,15 +6928,39 @@ export function createApiRouter(): Router {
             parsed.data.payment_date,
             parsed.data.payment_method,
             comp.status,
+            comp.policySnapshotJson || '{}',
             parsed.data.notes
           );
         createdId = Number(info.lastInsertRowid);
+
+        // Apply loan deduction atomically ONLY when salary payment is confirmed (Paid or amount > 0)
+        if ((comp.status === 'Paid' || parsed.data.amount > 0) && comp.loanDeduction > 0) {
+          const loanResult = applyLoanDeductionForConfirmedSalary(db, {
+            employeeId: parsed.data.employee_id,
+            salaryId: createdId,
+            monthLabel,
+            paymentDate: parsed.data.payment_date,
+            requestedAmount: comp.loanDeduction,
+            loanId: comp.loanId,
+            actor: editor,
+          });
+          if (loanResult.applied && loanResult.loanId && loanResult.amount !== comp.loanDeduction) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ?, loan_deduction = ? WHERE id = ?`).run(
+              loanResult.loanId,
+              loanResult.amount,
+              createdId
+            );
+          } else if (loanResult.applied && loanResult.loanId && !comp.loanId) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ? WHERE id = ?`).run(loanResult.loanId, createdId);
+          }
+        }
 
         const initialChanges = [
           { field: 'base_salary', label: 'Basic Salary', previous: 0, next: parsed.data.base_salary },
           ...(comp.otAmount > 0 ? [{ field: 'ot_amount', label: 'OT Amount', previous: 0, next: comp.otAmount }] : []),
           ...(comp.lateDeduction > 0 ? [{ field: 'late_deduction', label: 'Late Deduction', previous: 0, next: comp.lateDeduction }] : []),
           ...(comp.leaveDeduction > 0 ? [{ field: 'leave_deduction', label: 'Leave Deduction', previous: 0, next: comp.leaveDeduction }] : []),
+          ...(comp.loanDeduction > 0 ? [{ field: 'loan_deduction', label: 'Loan Installment', previous: 0, next: comp.loanDeduction }] : []),
           ...(comp.otherAllowances > 0 ? [{ field: 'other_allowances', label: 'Other Allowances', previous: 0, next: comp.otherAllowances }] : []),
           ...(comp.otherDeductions > 0 ? [{ field: 'other_deductions', label: 'Other Deductions', previous: 0, next: comp.otherDeductions }] : []),
           { field: 'net_salary', label: 'Net Payable Salary', previous: 0, next: comp.netSalary },
@@ -6725,6 +7068,7 @@ export function createApiRouter(): Router {
       other_deductions: comp.otherDeductions,
       bonus: parsed.data.bonus,
       advance_amount: parsed.data.advance_amount,
+      loan_deduction: comp.loanDeduction,
       deductions: parsed.data.deductions,
       manual_adjustment: comp.manualAdjustment,
       net_salary: comp.netSalary,
@@ -6762,8 +7106,8 @@ export function createApiRouter(): Router {
                leave_deduction = ?, leave_deduction_manual = ?,
                other_allowances = ?, other_deductions = ?,
                attendance_deduction = ?, calculated_payable = ?, manual_adjustment = ?, adjustment_reason = ?,
-               base_salary = ?, advance_amount = ?, deductions = ?, bonus = ?, net_salary = ?, amount = ?, remaining_salary = ?,
-               payment_date = ?, payment_method = ?, status = ?, notes = ?, updated_at = datetime('now')
+               base_salary = ?, advance_amount = ?, loan_id = ?, loan_deduction = ?, loan_deduction_manual = ?, deductions = ?, bonus = ?, net_salary = ?, amount = ?, remaining_salary = ?,
+               payment_date = ?, payment_method = ?, status = ?, policy_snapshot_json = ?, notes = ?, updated_at = datetime('now')
            WHERE id = ?`
         ).run(
           parsed.data.employee_id,
@@ -6795,6 +7139,9 @@ export function createApiRouter(): Router {
           parsed.data.adjustment_reason || '',
           parsed.data.base_salary,
           parsed.data.advance_amount,
+          comp.loanId,
+          comp.loanDeduction,
+          comp.loanDeductionManual,
           parsed.data.deductions,
           parsed.data.bonus,
           comp.netSalary,
@@ -6803,9 +7150,33 @@ export function createApiRouter(): Router {
           parsed.data.payment_date,
           parsed.data.payment_method,
           comp.status,
+          comp.policySnapshotJson || '{}',
           parsed.data.notes,
           id
         );
+
+        // Apply loan deduction atomically ONLY when salary payment is confirmed (Paid or amount > 0)
+        // Unique partial index + idempotency check prevents duplicate deductions on repeated saves.
+        if ((comp.status === 'Paid' || parsed.data.amount > 0) && comp.loanDeduction > 0) {
+          const loanResult = applyLoanDeductionForConfirmedSalary(db, {
+            employeeId: parsed.data.employee_id,
+            salaryId: id,
+            monthLabel,
+            paymentDate: parsed.data.payment_date,
+            requestedAmount: comp.loanDeduction,
+            loanId: comp.loanId,
+            actor: editor,
+          });
+          if (loanResult.applied && loanResult.loanId && loanResult.amount !== comp.loanDeduction) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ?, loan_deduction = ? WHERE id = ?`).run(
+              loanResult.loanId,
+              loanResult.amount,
+              id
+            );
+          } else if (loanResult.applied && loanResult.loanId && !comp.loanId) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ? WHERE id = ?`).run(loanResult.loanId, id);
+          }
+        }
 
         if (diffs.length > 0 || (parsed.data.adjustment_reason || '').trim()) {
           db.prepare(
@@ -6892,7 +7263,7 @@ export function createApiRouter(): Router {
       'attendance_office_start', 'attendance_office_end', 'attendance_break_minutes',
       'attendance_grace_minutes', 'attendance_standard_hours',
       // Extended Employee & Payroll Global Defaults
-      'salary_default_type', 'salary_working_days', 'attendance_weekly_holidays',
+      'salary_default_type', 'salary_working_days', 'overtime_divisor', 'late_deduction_divisor', 'leave_deduction_days', 'attendance_weekly_holidays',
       'late_deduction_enabled', 'late_deduction_mode', 'late_rate_per_minute',
       'late_rate_per_hour', 'repeated_late_count', 'repeated_late_penalty_days',
       'overtime_enabled', 'overtime_normal_multiplier', 'overtime_holiday_multiplier',
@@ -6921,7 +7292,10 @@ export function createApiRouter(): Router {
       ['attendance_break_minutes', 0, 480, 'Break Duration'],
       ['attendance_grace_minutes', 0, 240, 'Grace Period'],
       ['attendance_standard_hours', 1, 24, 'Standard Working Hours'],
-      ['salary_working_days', 1, 31, 'Monthly Working Days'],
+      ['salary_working_days', 1, 31, 'Salary Divisor (Monthly Working Days)'],
+      ['overtime_divisor', 0, 24, 'Overtime Divisor'],
+      ['late_deduction_divisor', 0.5, 24, 'Late Deduction Divisor'],
+      ['leave_deduction_days', 0, 5, 'Leave Deduction Days'],
       ['late_rate_per_minute', 0, 100000, 'Late Rate per Minute'],
       ['late_rate_per_hour', 0, 500000, 'Late Rate per Hour'],
       ['repeated_late_count', 1, 31, 'Repeated Late Threshold'],
@@ -8191,14 +8565,35 @@ export function createApiRouter(): Router {
       db.prepare(`SELECT COALESCE(SUM(amount), 0) AS s FROM supplier_payments WHERE payment_date BETWEEN ? AND ?`).get(df, dt)?.s ?? 0
     );
 
-    // 10. Employee Salaries
+    // 10. Employee Salaries & Loans
     const totalSalaries = Number(
       db.prepare(`SELECT COALESCE(SUM(amount), 0) AS s FROM salary_payments WHERE payment_date BETWEEN ? AND ?`).get(df, dt)?.s ?? 0
+    );
+    const totalLoanIssuedCashOut = Number(
+      db.prepare(
+        `SELECT COALESCE(SUM(CASE WHEN direction = 'Cash Out' THEN amount ELSE -amount END), 0) AS s
+         FROM cashbook_entries
+         WHERE reference_type LIKE 'employee_loan%' AND category = 'Employee Loan Issued' AND entry_date BETWEEN ? AND ?`
+      ).get(df, dt)?.s ?? 0
+    );
+    const totalLoanRepaidCashIn = Number(
+      db.prepare(
+        `SELECT COALESCE(SUM(CASE WHEN direction = 'Cash In' THEN amount ELSE -amount END), 0) AS s
+         FROM cashbook_entries
+         WHERE reference_type LIKE 'employee_loan%' AND category = 'Employee Loan Repayment' AND entry_date BETWEEN ? AND ?`
+      ).get(df, dt)?.s ?? 0
+    );
+    const totalLoanReceivable = Number(
+      db.prepare(`SELECT COALESCE(SUM(outstanding_balance), 0) AS s FROM employee_loans WHERE status = 'Active'`).get()?.s ?? 0
+    );
+    const totalLoanDeductions = Number(
+      db.prepare(`SELECT COALESCE(SUM(loan_deduction), 0) AS s FROM salary_payments WHERE payment_date BETWEEN ? AND ?`).get(df, dt)?.s ?? 0
     );
 
     // 5. Net Profit (Accrual: Sales - Purchases - Operating Expenses; Cash Flow disclosed separately!)
     const netProfit = totalSales - totalPurchases - totalExpenses;
-    const netCashFlow = totalPayments - totalExpenses - supplierPaidInPeriod;
+    const netCashFlow =
+      totalPayments + totalLoanRepaidCashIn - totalExpenses - supplierPaidInPeriod - totalLoanIssuedCashOut;
 
     // 6. Customer-wise Sales
     const customerSales = db.prepare(`
@@ -8253,7 +8648,7 @@ export function createApiRouter(): Router {
     // 10. Employee Salary breakdown
     const salaryBreakdown = db.prepare(`
       SELECT e.employee_code, e.full_name, e.designation, sp.month_label,
-             sp.base_salary, sp.bonus, sp.advance_amount, sp.deductions,
+             sp.base_salary, sp.bonus, sp.advance_amount, sp.loan_deduction, sp.deductions,
              sp.amount AS paid_amount, sp.remaining_salary, sp.payment_date, sp.status
       FROM salary_payments sp
       JOIN employees e ON e.id = sp.employee_id
@@ -8421,6 +8816,10 @@ export function createApiRouter(): Router {
         total_purchases: totalPurchases,
         supplier_paid_in_period: supplierPaidInPeriod,
         total_salaries: totalSalaries,
+        total_loan_issued_cash_out: Math.round(totalLoanIssuedCashOut * 100) / 100,
+        total_loan_repaid_cash_in: Math.round(totalLoanRepaidCashIn * 100) / 100,
+        total_loan_receivable: Math.round(totalLoanReceivable * 100) / 100,
+        total_loan_deductions: Math.round(totalLoanDeductions * 100) / 100,
         net_profit: netProfit,
         net_cash_flow: netCashFlow,
       },
@@ -8627,6 +9026,7 @@ export function createApiRouter(): Router {
 
   registerBulkRoutes(router);
   registerHrPayrollRoutes(router);
+  registerEmployeeLoanRoutes(router);
   registerEmployeeProfileRoutes(router);
 
   return router;

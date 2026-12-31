@@ -9,7 +9,10 @@ import {
 
 export interface GlobalPayrollSettings extends AttendanceSettingsConfig {
   salaryDefaultType: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
-  workingDays: number;
+  workingDays: number; // Monthly Salary Divisor (default: 30)
+  overtimeDivisor: number; // Overtime Divisor (default: 6 -> Daily / 6 = OT hourly rate; 0 = use multiplier)
+  lateDeductionDivisor: number; // Late Deduction Divisor (default: 8 -> Daily / 8 = Late hourly rate)
+  leaveDeductionDays: number; // Full-day unpaid leave / absent deduction in days of salary (default: 1)
   weeklyHolidays: string; // e.g. 'Sunday' or 'Saturday,Sunday'
   lateDeductionEnabled: boolean;
   lateDeductionMode: LateDeductionMode;
@@ -18,10 +21,10 @@ export interface GlobalPayrollSettings extends AttendanceSettingsConfig {
   repeatedLateCount: number; // e.g. 3
   repeatedLatePenaltyDays: number; // e.g. 0.5
   overtimeEnabled: boolean;
-  overtimeNormalMultiplier: number; // Pakistan labour law default: 2.0
-  overtimeHolidayMultiplier: number; // Pakistan labour law default: 2.0
-  overtimeNormalRateOverride: number; // 0 = auto multiplier * hourlyRate
-  overtimeHolidayRateOverride: number; // 0 = auto multiplier * hourlyRate
+  overtimeNormalMultiplier: number; // Used when overtimeDivisor = 0 (legacy multiplier mode)
+  overtimeHolidayMultiplier: number;
+  overtimeNormalRateOverride: number; // 0 = auto from divisor/multiplier
+  overtimeHolidayRateOverride: number; // 0 = auto from divisor/multiplier
   overtimeRequireApproval: boolean;
   casualLeaveQuota: number;
   sickLeaveQuota: number;
@@ -46,6 +49,9 @@ export interface ResolvedEmployeePolicy extends ResolvedDutySchedule {
   weeklyHolidays: string;
   weeklyHolidayList: string[];
   workingDays: number;
+  overtimeDivisor: number;
+  lateDeductionDivisor: number;
+  leaveDeductionDays: number;
   lateDeductionEnabled: boolean;
   lateDeductionMode: LateDeductionMode;
   lateRatePerMinute: number;
@@ -118,20 +124,37 @@ export function extractGlobalPayrollSettings(
 
   const rawHolidays = String(settings?.attendance_weekly_holidays ?? 'Sunday').trim();
 
+  const hasExplicitOtDivisor =
+    settings?.overtime_divisor !== undefined && settings?.overtime_divisor !== '';
+  const hasExplicitLegacyMult =
+    settings?.overtime_normal_multiplier !== undefined && settings?.overtime_normal_multiplier !== '';
+  // Default is separate divisor mode (Daily / 6 for OT, Daily / 8 for Late).
+  // Preserve legacy multiplier mode ONLY when caller passes overtime_normal_multiplier without overtime_divisor.
+  const overtimeDivisor = hasExplicitOtDivisor
+    ? round2(toNum(settings?.overtime_divisor, 6, 0, 24))
+    : hasExplicitLegacyMult
+      ? 0
+      : 6;
+  const lateDeductionDivisor = round2(toNum(settings?.late_deduction_divisor, 8, 0, 24));
+  const leaveDeductionDays = round2(toNum(settings?.leave_deduction_days, 1, 0, 5));
+
   return {
     ...att,
     salaryDefaultType,
-    workingDays: Math.round(toNum(settings?.salary_working_days, 26, 1, 31)),
+    workingDays: Math.round(toNum(settings?.salary_working_days, 30, 1, 31)),
+    overtimeDivisor,
+    lateDeductionDivisor,
+    leaveDeductionDays,
     weeklyHolidays: rawHolidays,
     lateDeductionEnabled: toBool(settings?.late_deduction_enabled, true),
-    lateDeductionMode: toLateMode(settings?.late_deduction_mode, 'per_minute'),
+    lateDeductionMode: toLateMode(settings?.late_deduction_mode, 'per_hour'),
     lateRatePerMinute: round4(toNum(settings?.late_rate_per_minute, 0, 0, 100_000)),
     lateRatePerHour: round2(toNum(settings?.late_rate_per_hour, 0, 0, 1_000_000)),
     repeatedLateCount: Math.round(toNum(settings?.repeated_late_count, 3, 1, 31)),
     repeatedLatePenaltyDays: round2(toNum(settings?.repeated_late_penalty_days, 0.5, 0, 10)),
     overtimeEnabled: toBool(settings?.overtime_enabled, true),
-    overtimeNormalMultiplier: round2(toNum(settings?.overtime_normal_multiplier, 2, 0, 10)),
-    overtimeHolidayMultiplier: round2(toNum(settings?.overtime_holiday_multiplier, 2, 0, 10)),
+    overtimeNormalMultiplier: round2(toNum(settings?.overtime_normal_multiplier, 1, 0, 10)),
+    overtimeHolidayMultiplier: round2(toNum(settings?.overtime_holiday_multiplier, 1, 0, 10)),
     overtimeNormalRateOverride: round2(toNum(settings?.overtime_normal_rate_override, 0, 0, 1_000_000)),
     overtimeHolidayRateOverride: round2(toNum(settings?.overtime_holiday_rate_override, 0, 0, 1_000_000)),
     overtimeRequireApproval: toBool(settings?.overtime_require_approval, false),
@@ -197,6 +220,28 @@ export function resolveEmployeePolicy(
     customPolicy && hasVal(employee?.working_days_per_month)
       ? Math.round(toNum(employee!.working_days_per_month, globalSettings.workingDays, 1, 31))
       : globalSettings.workingDays;
+
+  const overtimeDivisor =
+    customPolicy && hasVal(employee?.overtime_divisor)
+      ? round2(toNum(employee!.overtime_divisor, globalSettings.overtimeDivisor, 0, 24))
+      : customPolicy && hasVal(employee?.overtime_normal_multiplier)
+        ? 0
+        : globalSettings.overtimeDivisor;
+
+  const lateDeductionDivisor =
+    customPolicy && hasVal(employee?.late_deduction_divisor)
+      ? round2(toNum(employee!.late_deduction_divisor, globalSettings.lateDeductionDivisor, 0, 24))
+      : globalSettings.lateDeductionDivisor;
+
+  const paidLeaveDeductsSalary =
+    customPolicy && hasVal(employee?.paid_leave_deducts_salary)
+      ? toBool(employee!.paid_leave_deducts_salary, globalSettings.paidLeaveDeductsSalary)
+      : globalSettings.paidLeaveDeductsSalary;
+
+  const unpaidLeaveDeductsDaily =
+    customPolicy && hasVal(employee?.unpaid_leave_deducts_daily)
+      ? toBool(employee!.unpaid_leave_deducts_daily, globalSettings.unpaidLeaveDeductsDaily)
+      : globalSettings.unpaidLeaveDeductsDaily;
 
   const lateDeductionMode =
     customPolicy && hasVal(employee?.late_deduction_mode)
@@ -281,6 +326,9 @@ export function resolveEmployeePolicy(
     weeklyHolidays,
     weeklyHolidayList: parseWeeklyHolidays(weeklyHolidays),
     workingDays,
+    overtimeDivisor,
+    lateDeductionDivisor,
+    leaveDeductionDays: globalSettings.leaveDeductionDays,
     lateDeductionEnabled: globalSettings.lateDeductionEnabled,
     lateDeductionMode,
     lateRatePerMinute,
@@ -296,8 +344,8 @@ export function resolveEmployeePolicy(
     casualLeaveQuota,
     sickLeaveQuota,
     annualLeaveQuota,
-    paidLeaveDeductsSalary: globalSettings.paidLeaveDeductsSalary,
-    unpaidLeaveDeductsDaily: globalSettings.unpaidLeaveDeductsDaily,
+    paidLeaveDeductsSalary,
+    unpaidLeaveDeductsDaily,
     halfDayDeductionFactor,
     halfDayHoursThreshold: globalSettings.halfDayHoursThreshold,
     defaultBonus,
@@ -311,11 +359,18 @@ export function resolveEmployeePolicy(
 
 export interface ComputedBaseRates {
   salaryType: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
+  salaryDivisor: number;
+  overtimeDivisor: number;
+  lateDeductionDivisor: number;
   dailySalary: number;
-  hourlyRate: number;
+  exactDailySalary: number;
+  hourlyRate: number; // Late deduction hourly rate (Daily ÷ Late Divisor)
+  exactHourlyRate: number;
   perMinuteRate: number;
-  normalOtRate: number;
+  normalOtRate: number; // Overtime hourly rate (Daily ÷ OT Divisor), rounded for display
+  exactNormalOtRate: number; // Unrounded OT hourly rate for exact multiplication
   holidayOtRate: number;
+  exactHolidayOtRate: number;
 }
 
 export function computeBaseRates(
@@ -329,47 +384,82 @@ export function computeBaseRates(
     | 'overtimeHolidayMultiplier'
     | 'overtimeNormalRateOverride'
     | 'overtimeHolidayRateOverride'
-  >
+  > & {
+    overtimeDivisor?: number;
+    lateDeductionDivisor?: number;
+  }
 ): ComputedBaseRates {
   const salaryType: ComputedBaseRates['salaryType'] =
     salaryTypeInput === 'Daily' || salaryTypeInput === 'Hourly' || salaryTypeInput === 'Contract'
       ? salaryTypeInput
       : 'Monthly';
   const cleanRate = Math.max(0, Number(baseRate) || 0);
-  const wd = Math.max(1, Math.min(31, Math.round(policy.workingDays || 26)));
+  const wd = Math.max(1, Math.min(31, Math.round(policy.workingDays || 30)));
   const sh = Math.max(1, Math.min(24, Number(policy.standardHours) || 8));
+  const otDiv =
+    policy.overtimeDivisor !== undefined && Number.isFinite(Number(policy.overtimeDivisor))
+      ? Math.max(0, Math.min(24, Number(policy.overtimeDivisor)))
+      : 0;
+  const lateDiv =
+    policy.lateDeductionDivisor !== undefined &&
+    Number.isFinite(Number(policy.lateDeductionDivisor)) &&
+    Number(policy.lateDeductionDivisor) > 0
+      ? Math.max(0.5, Math.min(24, Number(policy.lateDeductionDivisor)))
+      : sh;
 
-  let dailySalary = 0;
-  let hourlyRate = 0;
+  let exactDailySalary = 0;
+  let exactWorkHourlyRate = 0;
 
   if (salaryType === 'Hourly') {
-    hourlyRate = round2(cleanRate);
-    dailySalary = round2(hourlyRate * sh);
+    exactWorkHourlyRate = cleanRate;
+    exactDailySalary = exactWorkHourlyRate * sh;
   } else if (salaryType === 'Daily') {
-    dailySalary = round2(cleanRate);
-    hourlyRate = round2(dailySalary / sh);
+    exactDailySalary = cleanRate;
+    exactWorkHourlyRate = exactDailySalary / sh;
   } else {
-    dailySalary = round2(cleanRate / wd);
-    hourlyRate = round2(dailySalary / sh);
+    exactDailySalary = cleanRate / wd;
+    exactWorkHourlyRate = exactDailySalary / sh;
   }
 
-  const perMinuteRate = round4(hourlyRate / 60);
-  const normalOtRate =
+  // Late deduction uses its own divisor (default: 8 -> Daily ÷ 8)
+  const exactLateHourlyRate =
+    salaryType === 'Hourly' ? exactWorkHourlyRate : exactDailySalary / lateDiv;
+
+  // Overtime uses its own divisor (default: 6 -> Daily ÷ 6) unless flat override or legacy multiplier mode (otDiv = 0)
+  const exactNormalOtRate =
     policy.overtimeNormalRateOverride > 0
-      ? round2(policy.overtimeNormalRateOverride)
-      : round2(hourlyRate * policy.overtimeNormalMultiplier);
-  const holidayOtRate =
+      ? policy.overtimeNormalRateOverride
+      : otDiv > 0
+        ? exactDailySalary / otDiv
+        : exactWorkHourlyRate * policy.overtimeNormalMultiplier;
+
+  const exactHolidayOtRate =
     policy.overtimeHolidayRateOverride > 0
-      ? round2(policy.overtimeHolidayRateOverride)
-      : round2(hourlyRate * policy.overtimeHolidayMultiplier);
+      ? policy.overtimeHolidayRateOverride
+      : otDiv > 0
+        ? (exactDailySalary / otDiv) * Math.max(1, policy.overtimeHolidayMultiplier || 1)
+        : exactWorkHourlyRate * policy.overtimeHolidayMultiplier;
+
+  const dailySalary = round2(exactDailySalary);
+  const hourlyRate = round2(exactLateHourlyRate);
+  const perMinuteRate = round4(exactLateHourlyRate / 60);
+  const normalOtRate = round2(exactNormalOtRate);
+  const holidayOtRate = round2(exactHolidayOtRate);
 
   return {
     salaryType,
+    salaryDivisor: wd,
+    overtimeDivisor: otDiv,
+    lateDeductionDivisor: lateDiv,
     dailySalary,
+    exactDailySalary,
     hourlyRate,
+    exactHourlyRate: exactLateHourlyRate,
     perMinuteRate,
     normalOtRate,
+    exactNormalOtRate,
     holidayOtRate,
+    exactHolidayOtRate,
   };
 }
 
@@ -378,6 +468,7 @@ export function computeLateDeductionByPolicy(params: {
   lateDays: number;
   dailySalary: number;
   hourlyRate: number;
+  exactHourlyRate?: number;
   policy: Pick<
     ResolvedEmployeePolicy,
     | 'lateDeductionEnabled'
@@ -391,17 +482,22 @@ export function computeLateDeductionByPolicy(params: {
   const { policy } = params;
   const lateMinutes = Math.max(0, Math.round(Number(params.lateMinutes) || 0));
   const lateDays = Math.max(0, Math.round(Number(params.lateDays) || 0));
-  const effectiveRatePerHour =
-    policy.lateRatePerHour > 0 ? round2(policy.lateRatePerHour) : round2(params.hourlyRate);
+  const rawHourly =
+    policy.lateRatePerHour > 0
+      ? policy.lateRatePerHour
+      : params.exactHourlyRate && params.exactHourlyRate > 0
+        ? params.exactHourlyRate
+        : params.hourlyRate;
+  const effectiveRatePerHour = round2(rawHourly);
   const effectiveRatePerMinute =
-    policy.lateRatePerMinute > 0 ? round4(policy.lateRatePerMinute) : round4(params.hourlyRate / 60);
+    policy.lateRatePerMinute > 0 ? round4(policy.lateRatePerMinute) : round4(rawHourly / 60);
 
   if (!policy.lateDeductionEnabled || policy.lateDeductionMode === 'none') {
     return { mode: 'none', effectiveRatePerMinute, effectiveRatePerHour, deduction: 0 };
   }
 
   if (policy.lateDeductionMode === 'per_hour') {
-    const deduction = round2((lateMinutes / 60) * effectiveRatePerHour);
+    const deduction = round2((lateMinutes / 60) * rawHourly);
     return { mode: 'per_hour', effectiveRatePerMinute, effectiveRatePerHour, deduction };
   }
 
@@ -412,7 +508,10 @@ export function computeLateDeductionByPolicy(params: {
     return { mode: 'repeated_late', effectiveRatePerMinute, effectiveRatePerHour, deduction };
   }
 
-  const deduction = round2(lateMinutes * effectiveRatePerMinute);
+  const deduction =
+    policy.lateRatePerMinute > 0
+      ? round2(lateMinutes * policy.lateRatePerMinute)
+      : round2((lateMinutes / 60) * rawHourly);
   return { mode: 'per_minute', effectiveRatePerMinute, effectiveRatePerHour, deduction };
 }
 
@@ -439,6 +538,7 @@ export interface PolicySalaryInput {
   bonus: number;
   otherAllowances: number;
   advanceAmount: number;
+  loanDeduction?: number;
   otherDeductions: number;
   legacyDeductions?: number;
   manualAdjustment: number;
@@ -463,6 +563,7 @@ export interface PolicySalaryResult {
   autoLeaveDeduction: number;
   leaveDeduction: number;
   absentHalfDeduction: number;
+  loanDeduction: number;
   totalDeductions: number;
   netSalary: number;
   remainingSalary: number;
@@ -494,6 +595,7 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
   let absentHalfDeduction = 0;
   let autoLeaveDeduction = 0;
 
+  const leaveDayFactor = Math.max(0, Number(policy.leaveDeductionDays ?? 1));
   if (rates.salaryType === 'Hourly') {
     const regularWorkHours = Math.max(0, (Number(input.totalWorkMinutes) || 0) / 60);
     const paidLeaveHours = (paidLeaveDays + holidayDays) * sh;
@@ -506,11 +608,11 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
     absentHalfDeduction = 0;
     autoLeaveDeduction = 0;
   } else {
-    // Monthly / Contract
-    absentHalfDeduction = round2((absentDays + halfDays * halfFactor) * rates.dailySalary);
-    autoLeaveDeduction = policy.unpaidLeaveDeductsDaily
-      ? round2(unpaidLeaveDays * rates.dailySalary)
-      : 0;
+    // Monthly / Contract: use displayed rounded dailySalary so statement lines always match a calculator check
+    absentHalfDeduction = round2((absentDays + halfDays * halfFactor) * leaveDayFactor * rates.dailySalary);
+    const paidLeaveDed = policy.paidLeaveDeductsSalary ? paidLeaveDays * leaveDayFactor * rates.dailySalary : 0;
+    const unpaidLeaveDed = policy.unpaidLeaveDeductsDaily ? unpaidLeaveDays * leaveDayFactor * rates.dailySalary : 0;
+    autoLeaveDeduction = round2(paidLeaveDed + unpaidLeaveDed);
   }
 
   const leaveDeduction =
@@ -532,14 +634,14 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
 
   const normalOtHours = Math.max(0, round2(input.normalOtHours));
   const holidayOtHours = Math.max(0, round2(input.holidayOtHours));
-  const normalOtRate =
-    input.normalOtRateOverride !== null && input.normalOtRateOverride !== undefined && input.normalOtRateOverride >= 0
-      ? round2(input.normalOtRateOverride)
-      : rates.normalOtRate;
-  const holidayOtRate =
-    input.holidayOtRateOverride !== null && input.holidayOtRateOverride !== undefined && input.holidayOtRateOverride >= 0
-      ? round2(input.holidayOtRateOverride)
-      : rates.holidayOtRate;
+  const hasNormalRateOverride =
+    input.normalOtRateOverride !== null && input.normalOtRateOverride !== undefined && input.normalOtRateOverride > 0;
+  const hasHolidayRateOverride =
+    input.holidayOtRateOverride !== null && input.holidayOtRateOverride !== undefined && input.holidayOtRateOverride > 0;
+  // Use displayed 2-decimal OT hourly rate so (OT Hours × Displayed OT Rate = Final OT Amount)
+  // e.g. 52,000 ÷ 30 = 1,733.33 -> ÷ 6 = 288.89 -> 14 × 288.89 = 4,044.46
+  const normalOtRate = hasNormalRateOverride ? round2(input.normalOtRateOverride!) : rates.normalOtRate;
+  const holidayOtRate = hasHolidayRateOverride ? round2(input.holidayOtRateOverride!) : rates.holidayOtRate;
 
   const normalOtAmount = policy.overtimeEnabled ? round2(normalOtHours * normalOtRate) : 0;
   const holidayOtAmount = policy.overtimeEnabled ? round2(holidayOtHours * holidayOtRate) : 0;
@@ -552,13 +654,14 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
   const bonus = Math.max(0, round2(input.bonus));
   const otherAllowances = Math.max(0, round2(input.otherAllowances));
   const advanceAmount = Math.max(0, round2(input.advanceAmount));
+  const loanDeduction = Math.max(0, round2(input.loanDeduction || 0));
   const otherDeductions = Math.max(0, round2(input.otherDeductions));
   const legacyDeductions = Math.max(0, round2(input.legacyDeductions || 0));
   const manualAdjustment = Number.isFinite(input.manualAdjustment) ? round2(input.manualAdjustment) : 0;
   const paidAmount = Math.max(0, round2(input.paidAmount));
 
   const totalDeductions = round2(
-    absentHalfDeduction + leaveDeduction + lateDeduction + advanceAmount + otherDeductions + legacyDeductions
+    absentHalfDeduction + leaveDeduction + lateDeduction + advanceAmount + loanDeduction + otherDeductions + legacyDeductions
   );
 
   const netSalary = Math.max(
@@ -578,6 +681,10 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
     captured_at: new Date().toISOString(),
     salary_type: rates.salaryType,
     working_days: policy.workingDays,
+    salary_divisor: rates.salaryDivisor,
+    overtime_divisor: rates.overtimeDivisor,
+    late_deduction_divisor: rates.lateDeductionDivisor,
+    leave_deduction_days: leaveDayFactor,
     standard_hours: policy.standardHours,
     office_start: policy.officeStart,
     office_end: policy.officeEnd,
@@ -586,12 +693,16 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
     late_deduction_mode: lateInfo.mode,
     late_rate_per_minute: lateInfo.effectiveRatePerMinute,
     late_rate_per_hour: lateInfo.effectiveRatePerHour,
+    late_hourly_rate: lateInfo.effectiveRatePerHour,
     repeated_late_count: policy.repeatedLateCount,
     repeated_late_penalty_days: policy.repeatedLatePenaltyDays,
     overtime_normal_multiplier: policy.overtimeNormalMultiplier,
     overtime_holiday_multiplier: policy.overtimeHolidayMultiplier,
+    overtime_hourly_rate: normalOtRate,
     normal_ot_rate: normalOtRate,
     holiday_ot_rate: holidayOtRate,
+    paid_leave_deducts_salary: policy.paidLeaveDeductsSalary,
+    unpaid_leave_deducts_daily: policy.unpaidLeaveDeductsDaily,
     half_day_deduction_factor: halfFactor,
     daily_salary: rates.dailySalary,
     hourly_rate: rates.hourlyRate,
@@ -616,6 +727,7 @@ export function computePolicySalary(input: PolicySalaryInput): PolicySalaryResul
     autoLeaveDeduction,
     leaveDeduction,
     absentHalfDeduction,
+    loanDeduction,
     totalDeductions,
     netSalary,
     remainingSalary,

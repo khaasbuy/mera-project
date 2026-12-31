@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  Banknote,
   BookOpen,
   CalendarDays,
   Check,
@@ -33,6 +34,7 @@ import { EmployeeAvatar } from './EmployeeAvatar';
 import { EmployeeDocumentsTab } from './EmployeeDocumentsTab';
 import { EmployeeEditProfileModal } from './EmployeeEditProfileModal';
 import { EmployeeLedgerPanel } from './EmployeeLedgerPanel';
+import { EmployeeLoanTab } from './EmployeeLoanTab';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Dialog } from './ui/Dialog';
 import { TimePicker12Hour } from './ui/TimePicker12Hour';
@@ -59,6 +61,7 @@ type ProfileTab =
   | 'leaves'
   | 'overtime'
   | 'salary'
+  | 'loans'
   | 'settings'
   | 'documents'
   | 'history';
@@ -200,6 +203,10 @@ export function EmployeeProfilePanel({
     custom_policy_enabled: Boolean(employee.custom_policy_enabled),
     weekly_holidays: employee.weekly_holidays || '',
     working_days_per_month: employee.working_days_per_month !== null && employee.working_days_per_month !== undefined ? String(employee.working_days_per_month) : '',
+    overtime_divisor: employee.overtime_divisor !== null && employee.overtime_divisor !== undefined ? String(employee.overtime_divisor) : '',
+    late_deduction_divisor: employee.late_deduction_divisor !== null && employee.late_deduction_divisor !== undefined ? String(employee.late_deduction_divisor) : '',
+    paid_leave_deducts_salary: employee.paid_leave_deducts_salary !== null && employee.paid_leave_deducts_salary !== undefined ? String(employee.paid_leave_deducts_salary) : '',
+    unpaid_leave_deducts_daily: employee.unpaid_leave_deducts_daily !== null && employee.unpaid_leave_deducts_daily !== undefined ? String(employee.unpaid_leave_deducts_daily) : '',
     late_deduction_mode: employee.late_deduction_mode || '',
     late_rate_per_minute: employee.late_rate_per_minute !== null && employee.late_rate_per_minute !== undefined ? String(employee.late_rate_per_minute) : '',
     late_rate_per_hour: employee.late_rate_per_hour !== null && employee.late_rate_per_hour !== undefined ? String(employee.late_rate_per_hour) : '',
@@ -217,6 +224,7 @@ export function EmployeeProfilePanel({
     default_other_deduction: employee.default_other_deduction !== null && employee.default_other_deduction !== undefined ? String(employee.default_other_deduction) : '',
   });
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [editingPolicy, setEditingPolicy] = useState(false);
 
   const globals = useMemo(
     () => extractGlobalPayrollSettings(settings as unknown as Record<string, string | undefined>),
@@ -238,6 +246,10 @@ export function EmployeeProfilePanel({
       custom_policy_enabled: Boolean(emp.custom_policy_enabled),
       weekly_holidays: emp.weekly_holidays || '',
       working_days_per_month: emp.working_days_per_month !== null && emp.working_days_per_month !== undefined ? String(emp.working_days_per_month) : '',
+      overtime_divisor: emp.overtime_divisor !== null && emp.overtime_divisor !== undefined ? String(emp.overtime_divisor) : '',
+      late_deduction_divisor: emp.late_deduction_divisor !== null && emp.late_deduction_divisor !== undefined ? String(emp.late_deduction_divisor) : '',
+      paid_leave_deducts_salary: emp.paid_leave_deducts_salary !== null && emp.paid_leave_deducts_salary !== undefined ? String(emp.paid_leave_deducts_salary) : '',
+      unpaid_leave_deducts_daily: emp.unpaid_leave_deducts_daily !== null && emp.unpaid_leave_deducts_daily !== undefined ? String(emp.unpaid_leave_deducts_daily) : '',
       late_deduction_mode: emp.late_deduction_mode || '',
       late_rate_per_minute: emp.late_rate_per_minute !== null && emp.late_rate_per_minute !== undefined ? String(emp.late_rate_per_minute) : '',
       late_rate_per_hour: emp.late_rate_per_hour !== null && emp.late_rate_per_hour !== undefined ? String(emp.late_rate_per_hour) : '',
@@ -672,6 +684,10 @@ export function EmployeeProfilePanel({
           custom_policy_enabled: policyForm.custom_policy_enabled ? 1 : 0,
           weekly_holidays: policyForm.weekly_holidays.trim() ? policyForm.weekly_holidays.trim() : null,
           working_days_per_month: optNum(policyForm.working_days_per_month),
+          overtime_divisor: optNum(policyForm.overtime_divisor),
+          late_deduction_divisor: optNum(policyForm.late_deduction_divisor),
+          paid_leave_deducts_salary: optNum(policyForm.paid_leave_deducts_salary),
+          unpaid_leave_deducts_daily: optNum(policyForm.unpaid_leave_deducts_daily),
           late_deduction_mode: policyForm.late_deduction_mode ? policyForm.late_deduction_mode : null,
           late_rate_per_minute: optNum(policyForm.late_rate_per_minute),
           late_rate_per_hour: optNum(policyForm.late_rate_per_hour),
@@ -692,6 +708,7 @@ export function EmployeeProfilePanel({
       setCurrentEmp(res.employee);
       syncPolicyFormFromEmp(res.employee);
       onEmployeeUpdated?.(res.employee);
+      setEditingPolicy(false);
       onToast('Employee settings saved successfully.', 'success');
       await loadAll();
     } catch (err) {
@@ -738,6 +755,7 @@ export function EmployeeProfilePanel({
     { id: 'leaves', label: 'Leaves', icon: CalendarDays },
     { id: 'overtime', label: 'Overtime', icon: RefreshCw },
     { id: 'salary', label: 'Salary', icon: Wallet },
+    { id: 'loans', label: 'Loan & Advance', icon: Banknote },
     ...(!isSelfService || canManageEmployees ? [{ id: 'settings' as ProfileTab, label: 'Settings', icon: Settings }] : []),
     ...(canManageEmployees || isSelfService ? [{ id: 'documents' as ProfileTab, label: `Documents${docsCount ? ` (${docsCount})` : ''}`, icon: FileText }] : []),
     ...(!isSelfService ? [{ id: 'history' as ProfileTab, label: 'History', icon: History }] : []),
@@ -1624,6 +1642,7 @@ export function EmployeeProfilePanel({
                     <th className="py-2.5 px-4 text-right">OT</th>
                     <th className="py-2.5 px-4 text-right">Late / Leave Ded</th>
                     <th className="py-2.5 px-4 text-right">Advance</th>
+                    <th className="py-2.5 px-4 text-right">Loan Ded.</th>
                     <th className="py-2.5 px-4 text-right">Net Payable</th>
                     <th className="py-2.5 px-4">Approval / Lock</th>
                     <th className="py-2.5 px-4 text-right">Actions</th>
@@ -1631,7 +1650,7 @@ export function EmployeeProfilePanel({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {salaries.length === 0 ? (
-                    <tr><td colSpan={8} className="py-8 text-center text-slate-500">No salary records generated yet.</td></tr>
+                    <tr><td colSpan={9} className="py-8 text-center text-slate-500">No salary records generated yet.</td></tr>
                   ) : (
                     salaries.map((sal) => {
                       const locked = Number(sal.is_locked || 0) === 1;
@@ -1645,6 +1664,11 @@ export function EmployeeProfilePanel({
                             -{formatCurrency(Number(sal.late_deduction || 0) + Number(sal.leave_deduction || 0), currency)}
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono">{formatCurrency(sal.advance_amount || 0, currency)}</td>
+                          <td className="py-2.5 px-4 text-right font-mono text-rose-700">
+                            {Number(sal.loan_deduction || 0) > 0
+                              ? `-${formatCurrency(sal.loan_deduction || 0, currency)}`
+                              : '—'}
+                          </td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-[#172554]">
                             {formatCurrency(sal.net_salary ?? sal.amount, currency)}
                           </td>
@@ -1733,18 +1757,75 @@ export function EmployeeProfilePanel({
         </div>
       )}
 
+      {/* TAB: LOAN & ADVANCE */}
+      {activeTab === 'loans' && (
+        <EmployeeLoanTab
+          employee={currentEmp}
+          currency={currency}
+          canManage={Boolean(canManageEmployees || canEditSalaries || canApproveSalaries)}
+          onChanged={() => void loadAll()}
+          onToast={onToast}
+        />
+      )}
+
       {/* TAB 6: SETTINGS */}
       {activeTab === 'settings' && (
         <form onSubmit={handleSavePolicySettings} className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
             <div>
-              <h3 className="text-[15.5px] font-semibold text-slate-900">Individual Employee Settings &amp; Policy Overrides</h3>
+              <h3 className="text-[15.5px] font-semibold text-slate-900">Employee Payroll Settings &amp; Policy Overrides</h3>
               <p className="text-[12.5px] text-slate-500 mt-0.5">
-                Leave override fields blank to inherit global company defaults. Changes here only affect {currentEmp.full_name}.
+                Leave override fields blank to inherit global company defaults. Changes here only affect {currentEmp.full_name} and never alter locked payroll months.
               </p>
             </div>
+            {canManageEmployees && (
+              <button
+                type="button"
+                onClick={() => setEditingPolicy((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[13px] font-semibold cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                {editingPolicy ? 'Cancel Edit' : 'Edit Payroll Settings'}
+              </button>
+            )}
           </div>
 
+          {/* Live Calculated Formula Summary Card */}
+          {(() => {
+            const mSal = Math.max(0, Number(policyForm.monthly_salary || 0));
+            const sDiv = Math.max(1, Number((policyForm.custom_policy_enabled && policyForm.working_days_per_month) || globals.workingDays || 30));
+            const oDiv = Number((policyForm.custom_policy_enabled && policyForm.overtime_divisor !== '') ? policyForm.overtime_divisor : globals.overtimeDivisor);
+            const lDiv = Math.max(0.5, Number((policyForm.custom_policy_enabled && policyForm.late_deduction_divisor) || globals.lateDeductionDivisor || 8));
+            const dSal = mSal / sDiv;
+            const otHr = oDiv > 0 ? dSal / oDiv : (dSal / Math.max(1, Number(resolvedPolicy.standardHours || 8))) * Number(resolvedPolicy.overtimeNormalMultiplier || 1);
+            const lateHr = dSal / lDiv;
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200 text-[12.5px]">
+                <div>
+                  <div className="text-slate-500">Daily Salary</div>
+                  <div className="font-mono font-bold text-[#172554] text-[15px] mt-0.5">{formatCurrency(dSal, currency)}</div>
+                  <div className="text-[11px] text-slate-500">{formatCurrency(mSal, currency)} ÷ {sDiv}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Overtime Hourly Rate</div>
+                  <div className="font-mono font-bold text-emerald-700 text-[15px] mt-0.5">{formatCurrency(otHr, currency)}/hr</div>
+                  <div className="text-[11px] text-slate-500">{oDiv > 0 ? `Daily ÷ ${oDiv}` : `Multiplier (${resolvedPolicy.overtimeNormalMultiplier}×)`}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Late Deduction Rate</div>
+                  <div className="font-mono font-bold text-rose-700 text-[15px] mt-0.5">{formatCurrency(lateHr, currency)}/hr</div>
+                  <div className="text-[11px] text-slate-500">Daily ÷ {lDiv}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">30m Late / 2h OT</div>
+                  <div className="font-mono font-bold text-[#1D4ED8] text-[14px] mt-0.5">{formatCurrency(lateHr * 0.5, currency)} / {formatCurrency(otHr * 2, currency)}</div>
+                  <div className="text-[11px] text-slate-500">{policyForm.custom_policy_enabled ? 'Custom Override' : 'Global Default'}</div>
+                </div>
+              </div>
+            );
+          })()}
+
+          <fieldset disabled={!canManageEmployees || !editingPolicy} className="space-y-4 disabled:opacity-80">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-[13px] font-medium text-slate-700 mb-1">Basic Salary ({currency})</label>
@@ -1753,8 +1834,8 @@ export function EmployeeProfilePanel({
                 min={0}
                 value={policyForm.monthly_salary}
                 onChange={(e) => setPolicyForm({ ...policyForm, monthly_salary: e.target.value })}
-                disabled={!canManageEmployees}
-                className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg"
+                disabled={!canManageEmployees || !editingPolicy}
+                className="w-full px-3 py-2 text-[13.5px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
@@ -1888,8 +1969,32 @@ export function EmployeeProfilePanel({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
-                    <label className="block text-[12px] font-medium text-slate-600 mb-1">Working Days / Month</label>
-                    <input type="number" min={1} max={31} placeholder={`Inherit (${globals.workingDays})`} value={policyForm.working_days_per_month} onChange={(e) => setPolicyForm({ ...policyForm, working_days_per_month: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg" />
+                    <label className="block text-[12px] font-medium text-slate-600 mb-1">Salary Divisor (Default: {globals.workingDays})</label>
+                    <input type="number" min={1} max={31} disabled={!editingPolicy} placeholder={`Inherit (${globals.workingDays})`} value={policyForm.working_days_per_month} onChange={(e) => setPolicyForm({ ...policyForm, working_days_per_month: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-medium text-slate-600 mb-1">Overtime Divisor (Default: {globals.overtimeDivisor})</label>
+                    <input type="number" min={0} max={24} step={0.5} disabled={!editingPolicy} placeholder={`Inherit (${globals.overtimeDivisor})`} value={policyForm.overtime_divisor} onChange={(e) => setPolicyForm({ ...policyForm, overtime_divisor: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-medium text-slate-600 mb-1">Late Deduction Divisor (Default: {globals.lateDeductionDivisor})</label>
+                    <input type="number" min={0.5} max={24} step={0.5} disabled={!editingPolicy} placeholder={`Inherit (${globals.lateDeductionDivisor})`} value={policyForm.late_deduction_divisor} onChange={(e) => setPolicyForm({ ...policyForm, late_deduction_divisor: e.target.value })} className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-medium text-slate-600 mb-1">Unpaid Leave Rule</label>
+                    <select disabled={!editingPolicy} value={policyForm.unpaid_leave_deducts_daily} onChange={(e) => setPolicyForm({ ...policyForm, unpaid_leave_deducts_daily: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50">
+                      <option value="">Inherit Global ({globals.unpaidLeaveDeductsDaily ? 'Deduct Daily' : 'No Deduction'})</option>
+                      <option value="1">Deduct 1 Daily Salary</option>
+                      <option value="0">No Deduction</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-medium text-slate-600 mb-1">Paid Leave Rule</label>
+                    <select disabled={!editingPolicy} value={policyForm.paid_leave_deducts_salary} onChange={(e) => setPolicyForm({ ...policyForm, paid_leave_deducts_salary: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50">
+                      <option value="">Inherit Global ({globals.paidLeaveDeductsSalary ? 'Deduct' : 'No Deduction'})</option>
+                      <option value="0">No Deduction (Paid)</option>
+                      <option value="1">Deduct Daily Salary</option>
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[12px] font-medium text-slate-600 mb-1">Late Deduction Mode</label>
@@ -1961,9 +2066,17 @@ export function EmployeeProfilePanel({
               </div>
             )}
           </div>
+          </fieldset>
 
-          {canManageEmployees && (
-            <div className="flex justify-end pt-3 border-t border-slate-200">
+          {canManageEmployees && editingPolicy && (
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => { syncPolicyFormFromEmp(currentEmp); setEditingPolicy(false); }}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[13px] font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
                 disabled={savingPolicy}

@@ -37,6 +37,7 @@ import {
 } from '../src/lib/employeeLedgerMath';
 import type { Employee, LeaveBalanceSummary, UnifiedHistoryEvent } from '../src/types/erp';
 import { sanitizeEmployeeRow } from './employeeProfileRoutes';
+import { applyLoanDeductionForConfirmedSalary, getEmployeeActiveLoan } from './employeeLoanRoutes';
 
 function parseId(raw: unknown): number | null {
   const n = Number(raw);
@@ -181,20 +182,27 @@ function getApprovedOvertimeSummary(
   requireApproval: boolean
 ) {
   const { from, to } = getMonthDateBounds(monthKey);
-  const rows = db
+  const allRows = db
     .prepare(
-      `SELECT day_type, ot_hours, ot_rate, ot_amount, status
+      `SELECT ot_date, day_type, ot_hours, ot_rate, ot_amount, status
        FROM overtime_records
-       WHERE employee_id = ? AND ot_date BETWEEN ? AND ?
-         AND ${requireApproval ? `status = 'Approved'` : `status != 'Rejected'`}`
+       WHERE employee_id = ? AND ot_date BETWEEN ? AND ?`
     )
     .all(empId, from, to) as Array<{
+    ot_date: string;
     day_type: string;
     ot_hours: number;
     ot_rate: number;
     ot_amount: number;
     status: string;
   }>;
+
+  // Track every date covered by an explicit overtime_records row (Approved, Pending, or Rejected)
+  // so attendance-derived OT only fills uncovered dates (zero double-counting, zero dropped dates).
+  const coveredDates = new Set(allRows.map((r) => String(r.ot_date)));
+  const rows = allRows.filter((r) =>
+    requireApproval ? r.status === 'Approved' : r.status !== 'Rejected'
+  );
 
   let normalHours = 0;
   let normalAmount = 0;
@@ -223,6 +231,7 @@ function getApprovedOvertimeSummary(
     total_hours: round2(normalHours + holidayHours),
     total_amount: round2(normalAmount + holidayAmount),
     record_count: rows.length,
+    covered_dates: coveredDates,
   };
 }
 
@@ -305,30 +314,21 @@ function buildEmployeePolicyPreview(
   const lateRecords = enrichedRecords.filter((r) => r.late_minutes > 0);
   const approvedOt = getApprovedOvertimeSummary(db, emp.id, monthKey, effectivePolicy.overtimeRequireApproval);
 
-  // Automatically include attendance-derived OT when no explicit OT records exist for the month
-  // (respecting overtime_enabled, and excluding explicitly rejected OT dates).
+  // Per-date OT merge: include explicit overtime_records AND attendance-derived OT
+  // on any date NOT already covered by an explicit overtime_records row (Approved/Pending/Rejected).
+  // Prevents both double-counting and silently dropping extra OT dates.
   const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, effectiveBase, effectivePolicy);
-  const rejectedOtDates = new Set(
-    (
-      db
-        .prepare(
-          `SELECT ot_date FROM overtime_records
-           WHERE employee_id = ? AND ot_date BETWEEN ? AND ? AND status = 'Rejected'`
-        )
-        .all(emp.id, from, to) as Array<{ ot_date: string }>
-    ).map((r) => String(r.ot_date))
-  );
-  const nonRejectedAttOtMins = enrichedRecords
-    .filter((r) => !rejectedOtDates.has(r.attendance_date))
+  const uncoveredAttOtMins = enrichedRecords
+    .filter((r) => !approvedOt.covered_dates.has(r.attendance_date))
     .reduce((sum, r) => sum + Number(r.overtime_minutes || 0), 0);
-  const fallbackOtHours =
-    approvedOt.record_count === 0 && effectivePolicy.overtimeEnabled
-      ? round2(nonRejectedAttOtMins / 60)
-      : 0;
-  const normalOtHours = approvedOt.record_count > 0 ? approvedOt.normal_hours : fallbackOtHours;
-  const holidayOtHours = approvedOt.record_count > 0 ? approvedOt.holiday_hours : 0;
-  const normalOtRate = approvedOt.normal_hours > 0 && approvedOt.normal_rate > 0 ? approvedOt.normal_rate : rates.normalOtRate;
-  const holidayOtRate = approvedOt.holiday_hours > 0 && approvedOt.holiday_rate > 0 ? approvedOt.holiday_rate : rates.holidayOtRate;
+  const uncoveredAttOtHours = effectivePolicy.overtimeEnabled ? round2(uncoveredAttOtMins / 60) : 0;
+  const normalOtHours = round2(approvedOt.normal_hours + uncoveredAttOtHours);
+  const holidayOtHours = approvedOt.holiday_hours;
+  const hasExplicitNormalOtRate =
+    approvedOt.normal_hours > 0 && approvedOt.normal_rate > 0 && uncoveredAttOtHours === 0;
+  const hasExplicitHolidayOtRate = approvedOt.holiday_hours > 0 && approvedOt.holiday_rate > 0;
+  const normalOtRate = hasExplicitNormalOtRate ? approvedOt.normal_rate : rates.normalOtRate;
+  const holidayOtRate = hasExplicitHolidayOtRate ? approvedOt.holiday_rate : rates.holidayOtRate;
 
   const pendingLedger = getPendingLedgerTotalsByType(db, emp.id, monthKey);
   const pendingAdvancesTotal = effectivePolicy.advanceAutoDeduct
@@ -336,6 +336,12 @@ function buildEmployeePolicyPreview(
     : 0;
   const pendingBonusTotal = pendingLedger.bonus;
   const pendingDeductionTotal = pendingLedger.deduction;
+  const totalBonusAmount = round2(effectivePolicy.defaultBonus + pendingBonusTotal);
+  const totalOtherDeductionsAmount = round2(effectivePolicy.defaultOtherDeduction + pendingDeductionTotal);
+  const activeLoan = getEmployeeActiveLoan(db, emp.id);
+  const defaultLoanDeduction = activeLoan
+    ? round2(Math.min(Number(activeLoan.monthly_installment || 0), Number(activeLoan.outstanding_balance || 0)))
+    : 0;
 
   const calc = computePolicySalary({
     salaryType: rates.salaryType,
@@ -351,17 +357,19 @@ function buildEmployeePolicyPreview(
     lateDays: summary.lateDays,
     lateMinutes: summary.totalLateMinutes,
     normalOtHours,
-    normalOtRateOverride: normalOtRate,
+    normalOtRateOverride: hasExplicitNormalOtRate ? approvedOt.normal_rate : undefined,
     holidayOtHours,
-    holidayOtRateOverride: holidayOtRate,
-    bonus: round2(effectivePolicy.defaultBonus + pendingBonusTotal),
+    holidayOtRateOverride: hasExplicitHolidayOtRate ? approvedOt.holiday_rate : undefined,
+    bonus: totalBonusAmount,
     otherAllowances: 0,
     advanceAmount: pendingAdvancesTotal,
-    otherDeductions: round2(effectivePolicy.defaultOtherDeduction + pendingDeductionTotal),
+    loanDeduction: defaultLoanDeduction,
+    otherDeductions: totalOtherDeductionsAmount,
     manualAdjustment: 0,
     paidAmount: 0,
   });
 
+  const { covered_dates: _coveredDates, ...publicApprovedOt } = approvedOt;
   return {
     employee_id: emp.id,
     month: monthKey,
@@ -373,11 +381,17 @@ function buildEmployeePolicyPreview(
     summary,
     late_records: lateRecords,
     approved_overtime: {
-      ...approvedOt,
+      ...publicApprovedOt,
       normal_rate: normalOtRate,
       holiday_rate: holidayOtRate,
     },
+    active_loan: activeLoan,
+    default_loan_deduction: defaultLoanDeduction,
     pending_advances_total: pendingAdvancesTotal,
+    pending_bonus_total: pendingBonusTotal,
+    pending_deduction_total: pendingDeductionTotal,
+    total_bonus_amount: totalBonusAmount,
+    total_other_deductions_amount: totalOtherDeductionsAmount,
     resolved_policy: effectivePolicy,
     calc,
   };
@@ -576,6 +590,10 @@ export function registerHrPayrollRoutes(router: Router): void {
            custom_policy_enabled = ?,
            weekly_holidays = ?,
            working_days_per_month = ?,
+           overtime_divisor = ?,
+           late_deduction_divisor = ?,
+           paid_leave_deducts_salary = ?,
+           unpaid_leave_deducts_daily = ?,
            late_deduction_mode = ?,
            late_rate_per_minute = ?,
            late_rate_per_hour = ?,
@@ -605,6 +623,10 @@ export function registerHrPayrollRoutes(router: Router): void {
         customPolicy,
         customPolicy ? d.weekly_holidays : null,
         customPolicy ? d.working_days_per_month : null,
+        customPolicy ? d.overtime_divisor : null,
+        customPolicy ? d.late_deduction_divisor : null,
+        customPolicy ? d.paid_leave_deducts_salary : null,
+        customPolicy ? d.unpaid_leave_deducts_daily : null,
         customPolicy ? d.late_deduction_mode : null,
         customPolicy ? d.late_rate_per_minute : null,
         customPolicy ? d.late_rate_per_hour : null,
@@ -767,6 +789,30 @@ export function registerHrPayrollRoutes(router: Router): void {
         admin_name: String(p.username || 'system'),
         date: String(p.created_at || ''),
         reason: '',
+      });
+    }
+
+    const loanTxs = db
+      .prepare(
+        `SELECT t.*, l.loan_code
+         FROM employee_loan_transactions t
+         JOIN employee_loans l ON l.id = t.loan_id
+         WHERE t.employee_id = ?
+         ORDER BY t.tx_date DESC, t.id DESC
+         LIMIT 60`
+      )
+      .all(id) as Array<Record<string, unknown>>;
+    for (const lt of loanTxs) {
+      events.push({
+        id: `loan-${lt.id}`,
+        category: 'loan',
+        action: String(lt.tx_type || 'LOAN'),
+        title: `${String(lt.tx_type)} (${String(lt.loan_code || '')})`,
+        old_value: `${Number(lt.amount || 0)} · ${String(lt.payment_method || 'Cash')}`,
+        new_value: `Balance: ${Number(lt.balance_after || 0)}${Number(lt.is_reversed || 0) === 1 ? ' [Reversed]' : ''}`,
+        admin_name: String(lt.created_by || 'system'),
+        date: String(lt.tx_date || lt.created_at || ''),
+        reason: String(lt.description || lt.notes || ''),
       });
     }
 
@@ -1185,12 +1231,12 @@ export function registerHrPayrollRoutes(router: Router): void {
       const globals = extractGlobalPayrollSettings(getSettingsMap());
       const policy = resolveEmployeePolicy(emp, globals);
       const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, Number(emp.monthly_salary || 0), policy);
-      const otRate =
-        d.ot_rate !== null && d.ot_rate !== undefined && d.ot_rate >= 0
-          ? round2(d.ot_rate)
-          : d.day_type === 'Holiday'
-            ? rates.holidayOtRate
-            : rates.normalOtRate;
+      const hasCustomRate = d.ot_rate !== null && d.ot_rate !== undefined && d.ot_rate >= 0;
+      const otRate = hasCustomRate
+        ? round2(d.ot_rate!)
+        : d.day_type === 'Holiday'
+          ? rates.holidayOtRate
+          : rates.normalOtRate;
       const otAmount = round2(d.ot_hours * otRate);
       const status = d.status || (policy.overtimeRequireApproval ? 'Pending' : 'Approved');
       const actor = req.authUser?.username || 'system';
@@ -1729,10 +1775,15 @@ export function registerHrPayrollRoutes(router: Router): void {
       late_records: preview.late_records,
       approved_overtime: preview.approved_overtime,
       pending_advances_total: preview.pending_advances_total,
+      active_loan: preview.active_loan,
       resolved_policy: preview.resolved_policy,
       defaults: {
         dailySalary: preview.calc.rates.dailySalary,
         hourlyRate: preview.calc.rates.hourlyRate,
+        salaryDivisor: preview.calc.rates.salaryDivisor,
+        overtimeDivisor: preview.calc.rates.overtimeDivisor,
+        lateDeductionDivisor: preview.calc.rates.lateDeductionDivisor,
+        leaveDeductionDays: preview.resolved_policy.leaveDeductionDays,
         lateDeductionMode: preview.calc.lateDeductionMode,
         lateDays: preview.summary.lateDays,
         lateRatePerMinute: preview.calc.rates.perMinuteRate,
@@ -1752,9 +1803,11 @@ export function registerHrPayrollRoutes(router: Router): void {
         unpaidLeaveDays: preview.summary.unpaidLeaveDays,
         leaveDeduction: preview.calc.autoLeaveDeduction,
         absentHalfDeduction: preview.calc.absentHalfDeduction,
-        bonus: preview.resolved_policy.defaultBonus,
+        bonus: preview.total_bonus_amount,
         advanceAmount: preview.pending_advances_total,
-        otherDeductions: preview.resolved_policy.defaultOtherDeduction,
+        loanId: preview.active_loan?.id ?? null,
+        loanDeduction: preview.default_loan_deduction,
+        otherDeductions: preview.total_other_deductions_amount,
         netSalary: preview.calc.netSalary,
       },
       calculation: {
@@ -1774,7 +1827,7 @@ export function registerHrPayrollRoutes(router: Router): void {
         leaveDeduction: preview.calc.leaveDeduction,
         absentHalfDeduction: preview.calc.absentHalfDeduction,
         otherAllowances: 0,
-        otherDeductions: preview.resolved_policy.defaultOtherDeduction,
+        otherDeductions: preview.total_other_deductions_amount,
         netPayable: preview.calc.netSalary,
         remainingSalary: preview.calc.remainingSalary,
         status: preview.calc.status,
@@ -1837,21 +1890,21 @@ export function registerHrPayrollRoutes(router: Router): void {
                  leave_deduction, leave_deduction_manual,
                  other_allowances, other_deductions,
                  attendance_deduction, calculated_payable, manual_adjustment, adjustment_reason,
-                 base_salary, advance_amount, deductions, bonus, net_salary, amount, remaining_salary,
-                 payment_date, payment_method, status, approval_status, is_locked, policy_snapshot_json, notes, updated_at
-               ) VALUES (
-                 ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, ?, 0,
-                 ?, ?, ?, 0,
-                 ?, ?, ?,
-                 ?, ?, ?,
-                 ?, 0,
-                 0, ?,
-                 ?, ?, 0, 'Generated via monthly payroll',
-                 ?, ?, 0, ?, ?, ?, ?,
-                 ?, ?, ?, 'Draft', 0, ?, '', datetime('now')
-               )`
+                  base_salary, advance_amount, loan_id, loan_deduction, loan_deduction_manual, deductions, bonus, net_salary, amount, remaining_salary,
+                  payment_date, payment_method, status, approval_status, is_locked, policy_snapshot_json, notes, updated_at
+                ) VALUES (
+                  ?, ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?, 0,
+                  ?, ?, ?, 0,
+                  ?, ?, ?,
+                  ?, ?, ?,
+                  ?, 0,
+                  0, ?,
+                  ?, ?, 0, 'Generated via monthly payroll',
+                  ?, ?, ?, ?, 0, 0, ?, ?, ?, ?,
+                  ?, ?, ?, 'Draft', 0, ?, '', datetime('now')
+                )`
             )
             .run(
               emp.id,
@@ -1880,27 +1933,49 @@ export function registerHrPayrollRoutes(router: Router): void {
               c.holidayOtRate,
               c.holidayOtAmount,
               c.leaveDeduction,
-              preview.resolved_policy.defaultOtherDeduction,
+              preview.total_other_deductions_amount,
               round2(c.lateDeduction + c.leaveDeduction + c.absentHalfDeduction),
               c.earnedBase,
               preview.base_rate,
               preview.pending_advances_total,
-              preview.resolved_policy.defaultBonus,
+              preview.active_loan?.id ?? null,
+              c.loanDeduction,
+              preview.total_bonus_amount,
               c.netSalary,
               paidAmount,
               remaining,
               paymentDate,
               payment_method,
               payStatus,
-              JSON.stringify(c.policySnapshot)
+              JSON.stringify({ ...c.policySnapshot, loan_deduction: c.loanDeduction })
             );
 
           const salaryId = Number(info.lastInsertRowid);
+          if ((paidAmount > 0 || payStatus === 'Paid') && c.loanDeduction > 0) {
+            applyLoanDeductionForConfirmedSalary(tx, {
+              employeeId: emp.id,
+              salaryId,
+              monthLabel,
+              paymentDate,
+              requestedAmount: c.loanDeduction,
+              loanId: preview.active_loan?.id ?? null,
+              actor,
+            });
+          }
           if (preview.pending_advances_total > 0) {
             tx.prepare(
               `UPDATE employee_advances
                SET deducted_in_salary_id = ?, status = 'Deducted', updated_at = datetime('now')
-               WHERE employee_id = ? AND month_key = ? AND status = 'Approved' AND deducted_in_salary_id IS NULL`
+               WHERE employee_id = ? AND month_key = ? AND COALESCE(entry_type, 'Advance') = 'Advance'
+                 AND status = 'Approved' AND deducted_in_salary_id IS NULL`
+            ).run(salaryId, emp.id, month_key);
+          }
+          if (preview.pending_bonus_total > 0 || preview.pending_deduction_total > 0) {
+            tx.prepare(
+              `UPDATE employee_advances
+               SET deducted_in_salary_id = ?, status = 'Deducted', updated_at = datetime('now')
+               WHERE employee_id = ? AND month_key = ? AND COALESCE(entry_type, 'Advance') IN ('Bonus', 'Deduction')
+                 AND status = 'Approved' AND deducted_in_salary_id IS NULL`
             ).run(salaryId, emp.id, month_key);
           }
 

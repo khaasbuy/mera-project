@@ -1,16 +1,725 @@
 // server.ts
 import dotenv from "dotenv";
 import fs3 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 import express from "express";
 
 // server/db.ts
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
+// src/lib/attendanceMath.ts
+var MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
+function round2(val) {
+  return Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
+}
+function toMonthKey(input) {
+  if (!input) {
+    const now = /* @__PURE__ */ new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  }
+  if (typeof input === "string") {
+    const match = input.trim().match(/^(\d{4})-(\d{2})/);
+    if (match) return `${match[1]}-${match[2]}`;
+    return toMonthKey(new Date(input));
+  }
+  return `${input.getFullYear()}-${String(input.getMonth() + 1).padStart(2, "0")}`;
+}
+function isValidMonthKey(monthKey) {
+  const m = String(monthKey || "").trim().match(/^(\d{4})-(\d{2})$/);
+  if (!m) return false;
+  const month = Number(m[2]);
+  return month >= 1 && month <= 12;
+}
+function monthKeyToLabel(monthKey) {
+  if (!isValidMonthKey(monthKey)) return monthKey;
+  const [yStr, mStr] = monthKey.split("-");
+  const idx = parseInt(mStr, 10) - 1;
+  return `${MONTH_NAMES[idx]} ${yStr}`;
+}
+function monthLabelToKey(label) {
+  const raw = String(label || "").trim();
+  if (isValidMonthKey(raw)) return raw;
+  const parts = raw.split(/\s+/);
+  if (parts.length === 2) {
+    const mIdx = MONTH_NAMES.findIndex((n) => n.toLowerCase().startsWith(parts[0].toLowerCase().slice(0, 3)));
+    const yr = parseInt(parts[1], 10);
+    if (mIdx >= 0 && yr >= 2e3 && yr <= 2100) {
+      return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
+    }
+  }
+  return "";
+}
+function getDaysInMonth(monthKey) {
+  if (!isValidMonthKey(monthKey)) return 30;
+  const [y, m] = monthKey.split("-").map(Number);
+  return new Date(y, m, 0).getDate();
+}
+function getMonthDateBounds(monthKey) {
+  const key = isValidMonthKey(monthKey) ? monthKey : toMonthKey();
+  const daysInMonth = getDaysInMonth(key);
+  return {
+    from: `${key}-01`,
+    to: `${key}-${String(daysInMonth).padStart(2, "0")}`,
+    daysInMonth
+  };
+}
+function shiftIsoDate(isoDate, deltaDays) {
+  const d = /* @__PURE__ */ new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+function summarizeAttendanceRecords(records, monthKey) {
+  const key = isValidMonthKey(monthKey) ? monthKey : toMonthKey();
+  const daysInMonth = getDaysInMonth(key);
+  const byDate = /* @__PURE__ */ new Map();
+  for (const r of records) {
+    const d = String(r.attendance_date || "").slice(0, 10);
+    if (!d.startsWith(`${key}-`)) continue;
+    byDate.set(d, r);
+  }
+  let presentDays = 0;
+  let absentDays = 0;
+  let halfDays = 0;
+  let paidLeaveDays = 0;
+  let unpaidLeaveDays = 0;
+  let holidayDays = 0;
+  let totalWorkMinutes = 0;
+  let totalOvertimeMinutes = 0;
+  let totalLateMinutes = 0;
+  let totalEarlyDepartureMinutes = 0;
+  let lateDays = 0;
+  let earlyDepartureDays = 0;
+  let overtimeDays = 0;
+  for (const r of byDate.values()) {
+    switch (r.status) {
+      case "Present":
+        presentDays += 1;
+        break;
+      case "Absent":
+        absentDays += 1;
+        break;
+      case "Half Day":
+        halfDays += 1;
+        break;
+      case "Leave":
+        if (r.leave_type === "Unpaid") unpaidLeaveDays += 1;
+        else paidLeaveDays += 1;
+        break;
+      case "Holiday":
+        holidayDays += 1;
+        break;
+      default:
+        break;
+    }
+    const workM = Math.max(0, Number(r.work_minutes) || 0);
+    if (workM > 0) {
+      totalWorkMinutes += workM;
+    } else if ((r.status === "Present" || r.status === "Half Day") && r.check_in && r.check_out) {
+      const m1 = parseTimeToMinutes(r.check_in);
+      const m2 = parseTimeToMinutes(r.check_out);
+      if (m1 !== null && m2 !== null && m2 > m1) {
+        totalWorkMinutes += m2 - m1;
+      }
+    }
+    const lateM = Math.max(0, Number(r.late_minutes) || 0);
+    if (lateM > 0) {
+      totalLateMinutes += lateM;
+      lateDays += 1;
+    }
+    const earlyM = Math.max(0, Number(r.early_departure_minutes) || 0);
+    if (earlyM > 0) {
+      totalEarlyDepartureMinutes += earlyM;
+      earlyDepartureDays += 1;
+    }
+    const otM = Math.max(0, Number(r.overtime_minutes) || 0);
+    if (otM > 0) {
+      totalOvertimeMinutes += otM;
+      overtimeDays += 1;
+    }
+  }
+  const leaveDays = paidLeaveDays + unpaidLeaveDays;
+  const totalMarked = byDate.size;
+  const unmarkedDays = Math.max(0, daysInMonth - totalMarked);
+  const effectivePaidDays = round2(presentDays + paidLeaveDays + holidayDays + halfDays * 0.5);
+  const workingMarked = presentDays + absentDays + halfDays + leaveDays;
+  const attendanceRate = workingMarked > 0 ? round2((presentDays + paidLeaveDays + halfDays * 0.5) / workingMarked * 100) : 0;
+  return {
+    monthKey: key,
+    daysInMonth,
+    totalMarked,
+    unmarkedDays,
+    presentDays,
+    absentDays,
+    halfDays,
+    leaveDays,
+    paidLeaveDays,
+    unpaidLeaveDays,
+    holidayDays,
+    effectivePaidDays,
+    attendanceRate,
+    totalWorkMinutes,
+    totalOvertimeMinutes,
+    totalLateMinutes,
+    totalEarlyDepartureMinutes,
+    lateDays,
+    earlyDepartureDays,
+    overtimeDays
+  };
+}
+function calculateAttendanceSalary(input) {
+  const normalizedType = input.salaryType === "Daily" ? "Daily" : input.salaryType === "Contract" ? "Contract" : "Monthly";
+  const baseRate = Math.max(0, Number(input.baseRate) || 0);
+  const workingDays = Math.max(1, Math.min(31, Math.floor(Number(input.workingDays) || 30)));
+  const presentDays = Math.max(0, Number(input.presentDays) || 0);
+  const absentDays = Math.max(0, Number(input.absentDays) || 0);
+  const halfDays = Math.max(0, Number(input.halfDays) || 0);
+  const paidLeaveDays = Math.max(0, Number(input.paidLeaveDays) || 0);
+  const unpaidLeaveDays = Math.max(0, Number(input.unpaidLeaveDays) || 0);
+  const holidayDays = Math.max(0, Number(input.holidayDays) || 0);
+  const bonus = Math.max(0, Number(input.bonus) || 0);
+  const advanceAmount = Math.max(0, Number(input.advanceAmount) || 0);
+  const deductions = Math.max(0, Number(input.deductions) || 0);
+  const manualAdjustment = Number.isFinite(Number(input.manualAdjustment)) ? Number(input.manualAdjustment) : 0;
+  const paidAmount = Math.max(0, Number(input.paidAmount) || 0);
+  const effectivePaidDays = round2(presentDays + paidLeaveDays + holidayDays + halfDays * 0.5);
+  const unpaidDayUnits = round2(absentDays + unpaidLeaveDays + halfDays * 0.5);
+  let dailyRate = 0;
+  let attendanceDeduction = 0;
+  let earnedPayable = 0;
+  if (normalizedType === "Daily") {
+    dailyRate = round2(baseRate);
+    attendanceDeduction = round2(unpaidDayUnits * dailyRate);
+    earnedPayable = round2(effectivePaidDays * dailyRate);
+  } else {
+    dailyRate = round2(baseRate / workingDays);
+    attendanceDeduction = Math.min(baseRate, round2(unpaidDayUnits * (baseRate / workingDays)));
+    earnedPayable = Math.max(0, round2(baseRate - attendanceDeduction));
+  }
+  const netPayable = Math.max(
+    0,
+    round2(earnedPayable + bonus + manualAdjustment - advanceAmount - deductions)
+  );
+  const remainingSalary = Math.max(0, round2(netPayable - paidAmount));
+  let status = "Pending";
+  if (netPayable <= 0 || paidAmount >= netPayable - 5e-3) {
+    status = "Paid";
+  } else if (paidAmount > 0) {
+    status = "Partially Paid";
+  }
+  return {
+    salaryType: normalizedType,
+    dailyRate,
+    effectivePaidDays,
+    unpaidDayUnits,
+    attendanceDeduction,
+    earnedPayable,
+    netPayable,
+    remainingSalary,
+    status
+  };
+}
+var DEFAULT_ATTENDANCE_SETTINGS = {
+  officeStart: "09:00",
+  officeEnd: "17:00",
+  breakMinutes: 0,
+  graceMinutes: 15,
+  standardHours: 8
+};
+function parseTimeToMinutes(timeStr) {
+  if (!timeStr) return null;
+  const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  return hh * 60 + mm;
+}
+function isValidTimeHHMM(value) {
+  return parseTimeToMinutes(value) !== null;
+}
+function getCurrentTimeHHMM(now = /* @__PURE__ */ new Date()) {
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+function extractAttendanceSettings(settings) {
+  const rawStart = String(settings?.attendance_office_start || "").trim();
+  const rawEnd = String(settings?.attendance_office_end || "").trim();
+  const rawBreak = Number(settings?.attendance_break_minutes);
+  const rawGrace = Number(settings?.attendance_grace_minutes);
+  const rawStd = Number(settings?.attendance_standard_hours);
+  return {
+    officeStart: isValidTimeHHMM(rawStart) ? rawStart : DEFAULT_ATTENDANCE_SETTINGS.officeStart,
+    officeEnd: isValidTimeHHMM(rawEnd) ? rawEnd : DEFAULT_ATTENDANCE_SETTINGS.officeEnd,
+    breakMinutes: Number.isFinite(rawBreak) && rawBreak >= 0 && rawBreak <= 480 ? Math.round(rawBreak) : DEFAULT_ATTENDANCE_SETTINGS.breakMinutes,
+    graceMinutes: Number.isFinite(rawGrace) && rawGrace >= 0 && rawGrace <= 240 ? Math.round(rawGrace) : DEFAULT_ATTENDANCE_SETTINGS.graceMinutes,
+    standardHours: Number.isFinite(rawStd) && rawStd >= 1 && rawStd <= 24 ? round2(rawStd) : DEFAULT_ATTENDANCE_SETTINGS.standardHours
+  };
+}
+function resolveEmployeeDutySchedule(employee, defaults = DEFAULT_ATTENDANCE_SETTINGS) {
+  const customEnabled = Number(employee?.custom_schedule_enabled) === 1 || employee?.custom_schedule_enabled === true;
+  if (!customEnabled) {
+    return { ...defaults, isCustom: false };
+  }
+  const officeStart = employee?.shift_start_time && isValidTimeHHMM(employee.shift_start_time) ? employee.shift_start_time : defaults.officeStart;
+  const officeEnd = employee?.shift_end_time && isValidTimeHHMM(employee.shift_end_time) ? employee.shift_end_time : defaults.officeEnd;
+  const breakMinutes = employee?.break_duration_minutes !== null && employee?.break_duration_minutes !== void 0 && Number.isFinite(Number(employee.break_duration_minutes)) && Number(employee.break_duration_minutes) >= 0 ? Math.round(Number(employee.break_duration_minutes)) : defaults.breakMinutes;
+  const graceMinutes = employee?.grace_period_minutes !== null && employee?.grace_period_minutes !== void 0 && Number.isFinite(Number(employee.grace_period_minutes)) && Number(employee.grace_period_minutes) >= 0 ? Math.round(Number(employee.grace_period_minutes)) : defaults.graceMinutes;
+  const standardHours = employee?.standard_working_hours !== null && employee?.standard_working_hours !== void 0 && Number.isFinite(Number(employee.standard_working_hours)) && Number(employee.standard_working_hours) >= 1 ? round2(Number(employee.standard_working_hours)) : defaults.standardHours;
+  return {
+    officeStart,
+    officeEnd,
+    breakMinutes,
+    graceMinutes,
+    standardHours,
+    isCustom: true
+  };
+}
+function calculateDailyAttendanceMetrics(params) {
+  const { schedule } = params;
+  const status = params.currentStatus || "Present";
+  const startMins = parseTimeToMinutes(schedule.officeStart) ?? 540;
+  const endMins = parseTimeToMinutes(schedule.officeEnd) ?? 1020;
+  const graceMins = Math.max(0, Math.round(Number(schedule.graceMinutes) || 0));
+  const configuredBreak = Math.max(0, Math.round(Number(schedule.breakMinutes) || 0));
+  const standardMins = Math.max(60, Math.round((Number(schedule.standardHours) || 8) * 60));
+  if (status === "Absent" || status === "Leave" || status === "Holiday") {
+    return {
+      grossWorkMinutes: 0,
+      breakMinutes: 0,
+      workMinutes: 0,
+      lateMinutes: 0,
+      earlyDepartureMinutes: 0,
+      overtimeMinutes: 0,
+      isLate: false,
+      isEarlyDeparture: false,
+      hasOvertime: false,
+      suggestedStatus: status
+    };
+  }
+  const inMins = parseTimeToMinutes(params.checkIn);
+  const outMins = parseTimeToMinutes(params.checkOut);
+  let lateMinutes = 0;
+  if (inMins !== null) {
+    const rawLate = inMins - startMins;
+    lateMinutes = rawLate > graceMins ? rawLate : 0;
+  }
+  let grossWorkMinutes = 0;
+  let breakMinutes = 0;
+  let workMinutes = 0;
+  let earlyDepartureMinutes = 0;
+  let overtimeMinutes = 0;
+  if (inMins !== null && outMins !== null && outMins > inMins) {
+    grossWorkMinutes = outMins - inMins;
+    breakMinutes = configuredBreak > 0 && grossWorkMinutes > Math.max(240, configuredBreak) ? configuredBreak : 0;
+    workMinutes = Math.max(0, grossWorkMinutes - breakMinutes);
+    if (outMins < endMins) {
+      earlyDepartureMinutes = endMins - outMins;
+    }
+    if (workMinutes > standardMins) {
+      overtimeMinutes = workMinutes - standardMins;
+    }
+  } else if (outMins !== null && inMins === null && outMins < endMins) {
+    earlyDepartureMinutes = endMins - outMins;
+  }
+  let suggestedStatus = "Present";
+  if (inMins !== null && outMins !== null && outMins > inMins) {
+    suggestedStatus = workMinutes < Math.round(standardMins * 0.6) ? "Half Day" : "Present";
+  } else if (status === "Half Day") {
+    suggestedStatus = "Half Day";
+  }
+  return {
+    grossWorkMinutes,
+    breakMinutes,
+    workMinutes,
+    lateMinutes,
+    earlyDepartureMinutes,
+    overtimeMinutes,
+    isLate: lateMinutes > 0,
+    isEarlyDeparture: earlyDepartureMinutes > 0,
+    hasOvertime: overtimeMinutes > 0,
+    suggestedStatus
+  };
+}
+
+// src/lib/payrollPolicy.ts
+var WEEKDAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday"
+];
+function round22(n) {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+function round4(n) {
+  return Math.round((Number.isFinite(n) ? n : 0) * 1e4) / 1e4;
+}
+function toBool(v, fallback) {
+  if (v === void 0 || v === null || v === "") return fallback;
+  return String(v) === "1" || String(v).toLowerCase() === "true";
+}
+function toNum(v, fallback, min, max) {
+  if (v === void 0 || v === null || v === "") return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+function toLateMode(v, fallback) {
+  if (v === "per_minute" || v === "per_hour" || v === "repeated_late" || v === "none") return v;
+  return fallback;
+}
+function extractGlobalPayrollSettings(settings) {
+  const att = extractAttendanceSettings(settings);
+  const rawType = String(settings?.salary_default_type || "Monthly");
+  const salaryDefaultType = rawType === "Daily" || rawType === "Hourly" || rawType === "Contract" ? rawType : "Monthly";
+  const rawHolidays = String(settings?.attendance_weekly_holidays ?? "Sunday").trim();
+  const hasExplicitOtDivisor = settings?.overtime_divisor !== void 0 && settings?.overtime_divisor !== "";
+  const hasExplicitLegacyMult = settings?.overtime_normal_multiplier !== void 0 && settings?.overtime_normal_multiplier !== "";
+  const overtimeDivisor = hasExplicitOtDivisor ? round22(toNum(settings?.overtime_divisor, 6, 0, 24)) : hasExplicitLegacyMult ? 0 : 6;
+  const lateDeductionDivisor = round22(toNum(settings?.late_deduction_divisor, 8, 0, 24));
+  const leaveDeductionDays = round22(toNum(settings?.leave_deduction_days, 1, 0, 5));
+  return {
+    ...att,
+    salaryDefaultType,
+    workingDays: Math.round(toNum(settings?.salary_working_days, 30, 1, 31)),
+    overtimeDivisor,
+    lateDeductionDivisor,
+    leaveDeductionDays,
+    weeklyHolidays: rawHolidays,
+    lateDeductionEnabled: toBool(settings?.late_deduction_enabled, true),
+    lateDeductionMode: toLateMode(settings?.late_deduction_mode, "per_hour"),
+    lateRatePerMinute: round4(toNum(settings?.late_rate_per_minute, 0, 0, 1e5)),
+    lateRatePerHour: round22(toNum(settings?.late_rate_per_hour, 0, 0, 1e6)),
+    repeatedLateCount: Math.round(toNum(settings?.repeated_late_count, 3, 1, 31)),
+    repeatedLatePenaltyDays: round22(toNum(settings?.repeated_late_penalty_days, 0.5, 0, 10)),
+    overtimeEnabled: toBool(settings?.overtime_enabled, true),
+    overtimeNormalMultiplier: round22(toNum(settings?.overtime_normal_multiplier, 1, 0, 10)),
+    overtimeHolidayMultiplier: round22(toNum(settings?.overtime_holiday_multiplier, 1, 0, 10)),
+    overtimeNormalRateOverride: round22(toNum(settings?.overtime_normal_rate_override, 0, 0, 1e6)),
+    overtimeHolidayRateOverride: round22(toNum(settings?.overtime_holiday_rate_override, 0, 0, 1e6)),
+    overtimeRequireApproval: toBool(settings?.overtime_require_approval, false),
+    casualLeaveQuota: Math.round(toNum(settings?.leave_casual_annual_quota, 10, 0, 365)),
+    sickLeaveQuota: Math.round(toNum(settings?.leave_sick_annual_quota, 8, 0, 365)),
+    annualLeaveQuota: Math.round(toNum(settings?.leave_annual_quota, 14, 0, 365)),
+    paidLeaveDeductsSalary: toBool(settings?.leave_paid_deducts_salary, false),
+    unpaidLeaveDeductsDaily: toBool(settings?.leave_unpaid_deducts_daily, true),
+    halfDayDeductionFactor: round22(toNum(settings?.half_day_deduction_factor, 0.5, 0, 1)),
+    halfDayHoursThreshold: round22(toNum(settings?.half_day_hours_threshold, 0.6, 0.1, 0.95)),
+    bonusDefaultEnabled: toBool(settings?.bonus_default_enabled, true),
+    bonusDefaultAmount: round22(toNum(settings?.bonus_default_amount, 0, 0, 1e7)),
+    bonusDefaultLabel: String(settings?.bonus_default_label || "Performance Bonus").trim(),
+    advanceSalaryEnabled: toBool(settings?.advance_salary_enabled, true),
+    advanceMaxPercent: round22(toNum(settings?.advance_max_percent, 50, 0, 100)),
+    advanceAutoDeduct: toBool(settings?.advance_auto_deduct, true),
+    otherDeductionDefaultLabel: String(settings?.other_deduction_default_label || "Other Authorized Deduction").trim(),
+    otherDeductionDefaultAmount: round22(toNum(settings?.other_deduction_default_amount, 0, 0, 1e7)),
+    salaryRequireApproval: toBool(settings?.salary_require_approval, true)
+  };
+}
+function parseWeeklyHolidays(csv) {
+  if (!csv) return [];
+  const validSet = new Set(WEEKDAY_NAMES.map((d) => d.toLowerCase()));
+  return csv.split(",").map((s) => s.trim()).filter((s) => validSet.has(s.toLowerCase())).map((s) => WEEKDAY_NAMES.find((d) => d.toLowerCase() === s.toLowerCase()) || s);
+}
+function isWeeklyHoliday(isoDate, weeklyHolidaysCsv) {
+  const list = parseWeeklyHolidays(weeklyHolidaysCsv);
+  if (list.length === 0) return false;
+  const dt = /* @__PURE__ */ new Date(`${String(isoDate).slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return false;
+  const name = WEEKDAY_NAMES[dt.getUTCDay()];
+  return list.includes(name);
+}
+function resolveEmployeePolicy(employee, globalSettings = extractGlobalPayrollSettings({})) {
+  const baseSchedule = resolveEmployeeDutySchedule(employee, {
+    officeStart: globalSettings.officeStart || DEFAULT_ATTENDANCE_SETTINGS.officeStart,
+    officeEnd: globalSettings.officeEnd || DEFAULT_ATTENDANCE_SETTINGS.officeEnd,
+    breakMinutes: globalSettings.breakMinutes,
+    graceMinutes: globalSettings.graceMinutes,
+    standardHours: globalSettings.standardHours
+  });
+  const customPolicy = Number(employee?.custom_policy_enabled) === 1;
+  const hasVal = (v) => v !== null && v !== void 0 && v !== "";
+  const weeklyHolidays = customPolicy && hasVal(employee?.weekly_holidays) ? String(employee.weekly_holidays) : globalSettings.weeklyHolidays;
+  const workingDays = customPolicy && hasVal(employee?.working_days_per_month) ? Math.round(toNum(employee.working_days_per_month, globalSettings.workingDays, 1, 31)) : globalSettings.workingDays;
+  const overtimeDivisor = customPolicy && hasVal(employee?.overtime_divisor) ? round22(toNum(employee.overtime_divisor, globalSettings.overtimeDivisor, 0, 24)) : customPolicy && hasVal(employee?.overtime_normal_multiplier) ? 0 : globalSettings.overtimeDivisor;
+  const lateDeductionDivisor = customPolicy && hasVal(employee?.late_deduction_divisor) ? round22(toNum(employee.late_deduction_divisor, globalSettings.lateDeductionDivisor, 0, 24)) : globalSettings.lateDeductionDivisor;
+  const paidLeaveDeductsSalary = customPolicy && hasVal(employee?.paid_leave_deducts_salary) ? toBool(employee.paid_leave_deducts_salary, globalSettings.paidLeaveDeductsSalary) : globalSettings.paidLeaveDeductsSalary;
+  const unpaidLeaveDeductsDaily = customPolicy && hasVal(employee?.unpaid_leave_deducts_daily) ? toBool(employee.unpaid_leave_deducts_daily, globalSettings.unpaidLeaveDeductsDaily) : globalSettings.unpaidLeaveDeductsDaily;
+  const lateDeductionMode = customPolicy && hasVal(employee?.late_deduction_mode) ? toLateMode(employee.late_deduction_mode, globalSettings.lateDeductionMode) : globalSettings.lateDeductionMode;
+  const lateRatePerMinute = customPolicy && hasVal(employee?.late_rate_per_minute) ? round4(toNum(employee.late_rate_per_minute, globalSettings.lateRatePerMinute, 0, 1e5)) : globalSettings.lateRatePerMinute;
+  const lateRatePerHour = customPolicy && hasVal(employee?.late_rate_per_hour) ? round22(toNum(employee.late_rate_per_hour, globalSettings.lateRatePerHour, 0, 1e6)) : globalSettings.lateRatePerHour;
+  const repeatedLateCount = customPolicy && hasVal(employee?.repeated_late_count) ? Math.round(toNum(employee.repeated_late_count, globalSettings.repeatedLateCount, 1, 31)) : globalSettings.repeatedLateCount;
+  const repeatedLatePenaltyDays = customPolicy && hasVal(employee?.repeated_late_penalty_days) ? round22(toNum(employee.repeated_late_penalty_days, globalSettings.repeatedLatePenaltyDays, 0, 10)) : globalSettings.repeatedLatePenaltyDays;
+  const overtimeNormalMultiplier = customPolicy && hasVal(employee?.overtime_normal_multiplier) ? round22(toNum(employee.overtime_normal_multiplier, globalSettings.overtimeNormalMultiplier, 0, 10)) : globalSettings.overtimeNormalMultiplier;
+  const overtimeHolidayMultiplier = customPolicy && hasVal(employee?.overtime_holiday_multiplier) ? round22(toNum(employee.overtime_holiday_multiplier, globalSettings.overtimeHolidayMultiplier, 0, 10)) : globalSettings.overtimeHolidayMultiplier;
+  const overtimeNormalRateOverride = customPolicy && hasVal(employee?.overtime_normal_rate) ? round22(toNum(employee.overtime_normal_rate, globalSettings.overtimeNormalRateOverride, 0, 1e6)) : globalSettings.overtimeNormalRateOverride;
+  const overtimeHolidayRateOverride = customPolicy && hasVal(employee?.overtime_holiday_rate) ? round22(toNum(employee.overtime_holiday_rate, globalSettings.overtimeHolidayRateOverride, 0, 1e6)) : globalSettings.overtimeHolidayRateOverride;
+  const casualLeaveQuota = customPolicy && hasVal(employee?.casual_leave_quota) ? Math.round(toNum(employee.casual_leave_quota, globalSettings.casualLeaveQuota, 0, 365)) : globalSettings.casualLeaveQuota;
+  const sickLeaveQuota = customPolicy && hasVal(employee?.sick_leave_quota) ? Math.round(toNum(employee.sick_leave_quota, globalSettings.sickLeaveQuota, 0, 365)) : globalSettings.sickLeaveQuota;
+  const annualLeaveQuota = customPolicy && hasVal(employee?.annual_leave_quota) ? Math.round(toNum(employee.annual_leave_quota, globalSettings.annualLeaveQuota, 0, 365)) : globalSettings.annualLeaveQuota;
+  const halfDayDeductionFactor = customPolicy && hasVal(employee?.half_day_deduction_factor) ? round22(toNum(employee.half_day_deduction_factor, globalSettings.halfDayDeductionFactor, 0, 1)) : globalSettings.halfDayDeductionFactor;
+  const defaultBonus = customPolicy && hasVal(employee?.default_bonus) ? round22(toNum(employee.default_bonus, globalSettings.bonusDefaultAmount, 0, 1e7)) : globalSettings.bonusDefaultEnabled ? globalSettings.bonusDefaultAmount : 0;
+  const defaultOtherDeduction = customPolicy && hasVal(employee?.default_other_deduction) ? round22(toNum(employee.default_other_deduction, globalSettings.otherDeductionDefaultAmount, 0, 1e7)) : globalSettings.otherDeductionDefaultAmount;
+  return {
+    ...baseSchedule,
+    isPolicyCustom: customPolicy,
+    weeklyHolidays,
+    weeklyHolidayList: parseWeeklyHolidays(weeklyHolidays),
+    workingDays,
+    overtimeDivisor,
+    lateDeductionDivisor,
+    leaveDeductionDays: globalSettings.leaveDeductionDays,
+    lateDeductionEnabled: globalSettings.lateDeductionEnabled,
+    lateDeductionMode,
+    lateRatePerMinute,
+    lateRatePerHour,
+    repeatedLateCount,
+    repeatedLatePenaltyDays,
+    overtimeEnabled: globalSettings.overtimeEnabled,
+    overtimeNormalMultiplier,
+    overtimeHolidayMultiplier,
+    overtimeNormalRateOverride,
+    overtimeHolidayRateOverride,
+    overtimeRequireApproval: globalSettings.overtimeRequireApproval,
+    casualLeaveQuota,
+    sickLeaveQuota,
+    annualLeaveQuota,
+    paidLeaveDeductsSalary,
+    unpaidLeaveDeductsDaily,
+    halfDayDeductionFactor,
+    halfDayHoursThreshold: globalSettings.halfDayHoursThreshold,
+    defaultBonus,
+    defaultOtherDeduction,
+    advanceSalaryEnabled: globalSettings.advanceSalaryEnabled,
+    advanceMaxPercent: globalSettings.advanceMaxPercent,
+    advanceAutoDeduct: globalSettings.advanceAutoDeduct,
+    salaryRequireApproval: globalSettings.salaryRequireApproval
+  };
+}
+function computeBaseRates(salaryTypeInput, baseRate, policy) {
+  const salaryType = salaryTypeInput === "Daily" || salaryTypeInput === "Hourly" || salaryTypeInput === "Contract" ? salaryTypeInput : "Monthly";
+  const cleanRate = Math.max(0, Number(baseRate) || 0);
+  const wd = Math.max(1, Math.min(31, Math.round(policy.workingDays || 30)));
+  const sh = Math.max(1, Math.min(24, Number(policy.standardHours) || 8));
+  const otDiv = policy.overtimeDivisor !== void 0 && Number.isFinite(Number(policy.overtimeDivisor)) ? Math.max(0, Math.min(24, Number(policy.overtimeDivisor))) : 0;
+  const lateDiv = policy.lateDeductionDivisor !== void 0 && Number.isFinite(Number(policy.lateDeductionDivisor)) && Number(policy.lateDeductionDivisor) > 0 ? Math.max(0.5, Math.min(24, Number(policy.lateDeductionDivisor))) : sh;
+  let exactDailySalary = 0;
+  let exactWorkHourlyRate = 0;
+  if (salaryType === "Hourly") {
+    exactWorkHourlyRate = cleanRate;
+    exactDailySalary = exactWorkHourlyRate * sh;
+  } else if (salaryType === "Daily") {
+    exactDailySalary = cleanRate;
+    exactWorkHourlyRate = exactDailySalary / sh;
+  } else {
+    exactDailySalary = cleanRate / wd;
+    exactWorkHourlyRate = exactDailySalary / sh;
+  }
+  const exactLateHourlyRate = salaryType === "Hourly" ? exactWorkHourlyRate : exactDailySalary / lateDiv;
+  const exactNormalOtRate = policy.overtimeNormalRateOverride > 0 ? policy.overtimeNormalRateOverride : otDiv > 0 ? exactDailySalary / otDiv : exactWorkHourlyRate * policy.overtimeNormalMultiplier;
+  const exactHolidayOtRate = policy.overtimeHolidayRateOverride > 0 ? policy.overtimeHolidayRateOverride : otDiv > 0 ? exactDailySalary / otDiv * Math.max(1, policy.overtimeHolidayMultiplier || 1) : exactWorkHourlyRate * policy.overtimeHolidayMultiplier;
+  const dailySalary = round22(exactDailySalary);
+  const hourlyRate = round22(exactLateHourlyRate);
+  const perMinuteRate = round4(exactLateHourlyRate / 60);
+  const normalOtRate = round22(exactNormalOtRate);
+  const holidayOtRate = round22(exactHolidayOtRate);
+  return {
+    salaryType,
+    salaryDivisor: wd,
+    overtimeDivisor: otDiv,
+    lateDeductionDivisor: lateDiv,
+    dailySalary,
+    exactDailySalary,
+    hourlyRate,
+    exactHourlyRate: exactLateHourlyRate,
+    perMinuteRate,
+    normalOtRate,
+    exactNormalOtRate,
+    holidayOtRate,
+    exactHolidayOtRate
+  };
+}
+function computeLateDeductionByPolicy(params) {
+  const { policy } = params;
+  const lateMinutes = Math.max(0, Math.round(Number(params.lateMinutes) || 0));
+  const lateDays = Math.max(0, Math.round(Number(params.lateDays) || 0));
+  const rawHourly = policy.lateRatePerHour > 0 ? policy.lateRatePerHour : params.exactHourlyRate && params.exactHourlyRate > 0 ? params.exactHourlyRate : params.hourlyRate;
+  const effectiveRatePerHour = round22(rawHourly);
+  const effectiveRatePerMinute = policy.lateRatePerMinute > 0 ? round4(policy.lateRatePerMinute) : round4(rawHourly / 60);
+  if (!policy.lateDeductionEnabled || policy.lateDeductionMode === "none") {
+    return { mode: "none", effectiveRatePerMinute, effectiveRatePerHour, deduction: 0 };
+  }
+  if (policy.lateDeductionMode === "per_hour") {
+    const deduction2 = round22(lateMinutes / 60 * rawHourly);
+    return { mode: "per_hour", effectiveRatePerMinute, effectiveRatePerHour, deduction: deduction2 };
+  }
+  if (policy.lateDeductionMode === "repeated_late") {
+    const threshold = Math.max(1, Math.round(policy.repeatedLateCount || 3));
+    const penaltyCount = Math.floor(lateDays / threshold);
+    const deduction2 = round22(penaltyCount * policy.repeatedLatePenaltyDays * params.dailySalary);
+    return { mode: "repeated_late", effectiveRatePerMinute, effectiveRatePerHour, deduction: deduction2 };
+  }
+  const deduction = policy.lateRatePerMinute > 0 ? round22(lateMinutes * policy.lateRatePerMinute) : round22(lateMinutes / 60 * rawHourly);
+  return { mode: "per_minute", effectiveRatePerMinute, effectiveRatePerHour, deduction };
+}
+function computePolicySalary(input) {
+  const { policy } = input;
+  const rates = computeBaseRates(input.salaryType, input.baseSalary, policy);
+  const sh = Math.max(1, Number(policy.standardHours) || 8);
+  const presentDays = Math.max(0, Number(input.presentDays) || 0);
+  const absentDays = Math.max(0, Number(input.absentDays) || 0);
+  const halfDays = Math.max(0, Number(input.halfDays) || 0);
+  const paidLeaveDays = Math.max(0, Number(input.paidLeaveDays) || 0);
+  const unpaidLeaveDays = Math.max(0, Number(input.unpaidLeaveDays) || 0);
+  const holidayDays = Math.max(0, Number(input.holidayDays) || 0);
+  const halfFactor = Math.max(0, Math.min(1, Number(policy.halfDayDeductionFactor ?? 0.5)));
+  let earnedBase = Math.max(0, Number(input.baseSalary) || 0);
+  let absentHalfDeduction = 0;
+  let autoLeaveDeduction = 0;
+  const leaveDayFactor = Math.max(0, Number(policy.leaveDeductionDays ?? 1));
+  if (rates.salaryType === "Hourly") {
+    const regularWorkHours = Math.max(0, (Number(input.totalWorkMinutes) || 0) / 60);
+    const paidLeaveHours = (paidLeaveDays + holidayDays) * sh;
+    earnedBase = round22((regularWorkHours + paidLeaveHours) * rates.hourlyRate);
+    absentHalfDeduction = 0;
+    autoLeaveDeduction = 0;
+  } else if (rates.salaryType === "Daily") {
+    const effectivePaidDays = presentDays + paidLeaveDays + holidayDays + halfDays * (1 - halfFactor);
+    earnedBase = round22(effectivePaidDays * rates.dailySalary);
+    absentHalfDeduction = 0;
+    autoLeaveDeduction = 0;
+  } else {
+    absentHalfDeduction = round22((absentDays + halfDays * halfFactor) * leaveDayFactor * rates.dailySalary);
+    const paidLeaveDed = policy.paidLeaveDeductsSalary ? paidLeaveDays * leaveDayFactor * rates.dailySalary : 0;
+    const unpaidLeaveDed = policy.unpaidLeaveDeductsDaily ? unpaidLeaveDays * leaveDayFactor * rates.dailySalary : 0;
+    autoLeaveDeduction = round22(paidLeaveDed + unpaidLeaveDed);
+  }
+  const leaveDeduction = input.leaveDeductionOverride !== null && input.leaveDeductionOverride !== void 0 ? Math.max(0, round22(input.leaveDeductionOverride)) : autoLeaveDeduction;
+  const lateInfo = computeLateDeductionByPolicy({
+    lateMinutes: input.lateMinutes,
+    lateDays: input.lateDays,
+    dailySalary: rates.dailySalary,
+    hourlyRate: rates.hourlyRate,
+    policy
+  });
+  const lateDeduction = input.lateDeductionOverride !== null && input.lateDeductionOverride !== void 0 ? Math.max(0, round22(input.lateDeductionOverride)) : lateInfo.deduction;
+  const normalOtHours = Math.max(0, round22(input.normalOtHours));
+  const holidayOtHours = Math.max(0, round22(input.holidayOtHours));
+  const hasNormalRateOverride = input.normalOtRateOverride !== null && input.normalOtRateOverride !== void 0 && input.normalOtRateOverride > 0;
+  const hasHolidayRateOverride = input.holidayOtRateOverride !== null && input.holidayOtRateOverride !== void 0 && input.holidayOtRateOverride > 0;
+  const normalOtRate = hasNormalRateOverride ? round22(input.normalOtRateOverride) : rates.normalOtRate;
+  const holidayOtRate = hasHolidayRateOverride ? round22(input.holidayOtRateOverride) : rates.holidayOtRate;
+  const normalOtAmount = policy.overtimeEnabled ? round22(normalOtHours * normalOtRate) : 0;
+  const holidayOtAmount = policy.overtimeEnabled ? round22(holidayOtHours * holidayOtRate) : 0;
+  const totalOtHours = round22(normalOtHours + holidayOtHours);
+  const totalOtAmount = input.otAmountOverride !== null && input.otAmountOverride !== void 0 ? Math.max(0, round22(input.otAmountOverride)) : round22(normalOtAmount + holidayOtAmount);
+  const bonus = Math.max(0, round22(input.bonus));
+  const otherAllowances = Math.max(0, round22(input.otherAllowances));
+  const advanceAmount = Math.max(0, round22(input.advanceAmount));
+  const loanDeduction = Math.max(0, round22(input.loanDeduction || 0));
+  const otherDeductions = Math.max(0, round22(input.otherDeductions));
+  const legacyDeductions = Math.max(0, round22(input.legacyDeductions || 0));
+  const manualAdjustment = Number.isFinite(input.manualAdjustment) ? round22(input.manualAdjustment) : 0;
+  const paidAmount = Math.max(0, round22(input.paidAmount));
+  const totalDeductions = round22(
+    absentHalfDeduction + leaveDeduction + lateDeduction + advanceAmount + loanDeduction + otherDeductions + legacyDeductions
+  );
+  const netSalary = Math.max(
+    0,
+    round22(earnedBase + totalOtAmount + bonus + otherAllowances + manualAdjustment - totalDeductions)
+  );
+  const remainingSalary = Math.max(0, round22(netSalary - paidAmount));
+  let status = "Pending";
+  if (netSalary <= 0 || paidAmount >= netSalary - 5e-3) {
+    status = "Paid";
+  } else if (paidAmount > 0) {
+    status = "Partially Paid";
+  }
+  const policySnapshot = {
+    captured_at: (/* @__PURE__ */ new Date()).toISOString(),
+    salary_type: rates.salaryType,
+    working_days: policy.workingDays,
+    salary_divisor: rates.salaryDivisor,
+    overtime_divisor: rates.overtimeDivisor,
+    late_deduction_divisor: rates.lateDeductionDivisor,
+    leave_deduction_days: leaveDayFactor,
+    standard_hours: policy.standardHours,
+    office_start: policy.officeStart,
+    office_end: policy.officeEnd,
+    grace_minutes: policy.graceMinutes,
+    weekly_holidays: policy.weeklyHolidays,
+    late_deduction_mode: lateInfo.mode,
+    late_rate_per_minute: lateInfo.effectiveRatePerMinute,
+    late_rate_per_hour: lateInfo.effectiveRatePerHour,
+    late_hourly_rate: lateInfo.effectiveRatePerHour,
+    repeated_late_count: policy.repeatedLateCount,
+    repeated_late_penalty_days: policy.repeatedLatePenaltyDays,
+    overtime_normal_multiplier: policy.overtimeNormalMultiplier,
+    overtime_holiday_multiplier: policy.overtimeHolidayMultiplier,
+    overtime_hourly_rate: normalOtRate,
+    normal_ot_rate: normalOtRate,
+    holiday_ot_rate: holidayOtRate,
+    paid_leave_deducts_salary: policy.paidLeaveDeductsSalary,
+    unpaid_leave_deducts_daily: policy.unpaidLeaveDeductsDaily,
+    half_day_deduction_factor: halfFactor,
+    daily_salary: rates.dailySalary,
+    hourly_rate: rates.hourlyRate,
+    is_custom_policy: policy.isPolicyCustom
+  };
+  return {
+    rates,
+    earnedBase,
+    lateDeductionMode: lateInfo.mode,
+    lateDeductionRate: lateInfo.mode === "per_hour" ? lateInfo.effectiveRatePerHour : lateInfo.effectiveRatePerMinute,
+    autoLateDeduction: lateInfo.deduction,
+    lateDeduction,
+    normalOtHours,
+    normalOtRate,
+    normalOtAmount,
+    holidayOtHours,
+    holidayOtRate,
+    holidayOtAmount,
+    totalOtHours,
+    totalOtAmount,
+    autoLeaveDeduction,
+    leaveDeduction,
+    absentHalfDeduction,
+    loanDeduction,
+    totalDeductions,
+    netSalary,
+    remainingSalary,
+    status,
+    policySnapshot
+  };
+}
+
+// server/db.ts
 function resolveDefaultDbPath() {
-  if (process.env.DB_PATH) {
-    return path.resolve(process.cwd(), process.env.DB_PATH);
+  const envDbPath = process.env.DB_PATH?.trim();
+  if (envDbPath) {
+    if (envDbPath === ":memory:" || /\.(db|sqlite|sqlite3)$/i.test(envDbPath)) {
+      return envDbPath === ":memory:" ? envDbPath : path.resolve(process.cwd(), envDbPath);
+    }
+    console.warn(`[db] Ignoring invalid DB_PATH="${envDbPath}" (expected a .db/.sqlite/.sqlite3 path). Using default database.`);
   }
   const rootDb = path.resolve(process.cwd(), "database.db");
   if (fs.existsSync(rootDb)) {
@@ -971,6 +1680,346 @@ function migrateSchema(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_salary_unique_emp_month
     ON salary_payments(employee_id, month_label);
   `);
+  addColumnIfMissing(db, "employees", "custom_policy_enabled", `INTEGER NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "employees", "weekly_holidays", `TEXT`);
+  addColumnIfMissing(db, "employees", "working_days_per_month", `INTEGER`);
+  addColumnIfMissing(db, "employees", "late_deduction_mode", `TEXT`);
+  addColumnIfMissing(db, "employees", "late_rate_per_minute", `REAL`);
+  addColumnIfMissing(db, "employees", "late_rate_per_hour", `REAL`);
+  addColumnIfMissing(db, "employees", "repeated_late_count", `INTEGER`);
+  addColumnIfMissing(db, "employees", "repeated_late_penalty_days", `REAL`);
+  addColumnIfMissing(db, "employees", "overtime_normal_multiplier", `REAL`);
+  addColumnIfMissing(db, "employees", "overtime_holiday_multiplier", `REAL`);
+  addColumnIfMissing(db, "employees", "overtime_normal_rate", `REAL`);
+  addColumnIfMissing(db, "employees", "overtime_holiday_rate", `REAL`);
+  addColumnIfMissing(db, "employees", "casual_leave_quota", `INTEGER`);
+  addColumnIfMissing(db, "employees", "sick_leave_quota", `INTEGER`);
+  addColumnIfMissing(db, "employees", "annual_leave_quota", `INTEGER`);
+  addColumnIfMissing(db, "employees", "half_day_deduction_factor", `REAL`);
+  addColumnIfMissing(db, "employees", "default_bonus", `REAL`);
+  addColumnIfMissing(db, "employees", "default_other_deduction", `REAL`);
+  addColumnIfMissing(db, "employees", "linked_user_id", `INTEGER`);
+  addColumnIfMissing(db, "employees", "overtime_divisor", `REAL`);
+  addColumnIfMissing(db, "employees", "late_deduction_divisor", `REAL`);
+  addColumnIfMissing(db, "employees", "paid_leave_deducts_salary", `INTEGER`);
+  addColumnIfMissing(db, "employees", "unpaid_leave_deducts_daily", `INTEGER`);
+  const divisorMig = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'payroll_divisor_migration_v1'`).get();
+  if (!divisorMig) {
+    const insSetting = db.prepare(
+      `INSERT OR IGNORE INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))`
+    );
+    const updSetting = db.prepare(
+      `INSERT INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+    );
+    insSetting.run("overtime_divisor", "6");
+    insSetting.run("late_deduction_divisor", "8");
+    const curWd = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'salary_working_days'`).get();
+    if (!curWd || curWd.setting_value === "26") {
+      updSetting.run("salary_working_days", "30");
+    }
+    const curMode = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'late_deduction_mode'`).get();
+    if (!curMode || curMode.setting_value === "per_minute") {
+      updSetting.run("late_deduction_mode", "per_hour");
+    }
+    const curOtMult = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'overtime_normal_multiplier'`).get();
+    if (!curOtMult || curOtMult.setting_value === "2") {
+      updSetting.run("overtime_normal_multiplier", "1");
+    }
+    const curHolMult = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'overtime_holiday_multiplier'`).get();
+    if (!curHolMult || curHolMult.setting_value === "2") {
+      updSetting.run("overtime_holiday_multiplier", "1");
+    }
+    updSetting.run("payroll_divisor_migration_v1", "1");
+  }
+  const divisorMigV2 = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'payroll_divisor_migration_v2'`).get();
+  if (!divisorMigV2) {
+    const updSetting = db.prepare(
+      `INSERT INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+    );
+    const curOtDiv = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'overtime_divisor'`).get();
+    if (!curOtDiv || curOtDiv.setting_value === "6" || curOtDiv.setting_value === "") {
+      updSetting.run("overtime_divisor", "8");
+    }
+    updSetting.run("payroll_divisor_migration_v2", "1");
+  }
+  const divisorMigV3 = db.prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'payroll_divisor_migration_v3'`).get();
+  if (!divisorMigV3) {
+    const updSetting = db.prepare(
+      `INSERT INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+    );
+    updSetting.run("salary_working_days", "30");
+    updSetting.run("overtime_divisor", "6");
+    updSetting.run("late_deduction_divisor", "8");
+    updSetting.run("leave_deduction_days", "1");
+    updSetting.run("late_deduction_mode", "per_hour");
+    const round2Local = (n) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+    const allSettingsRows = db.prepare(`SELECT setting_key, setting_value FROM company_settings`).all();
+    const sMap = {};
+    for (const r of allSettingsRows) sMap[r.setting_key] = r.setting_value;
+    const globals = extractGlobalPayrollSettings(sMap);
+    const hasOtTable = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'overtime_records'`).get()
+    );
+    if (hasOtTable) {
+      const otRows = db.prepare(
+        `SELECT o.id, o.employee_id, o.ot_date, o.day_type, o.ot_hours, o.ot_rate, o.source
+         FROM overtime_records o`
+      ).all();
+      const updOt = db.prepare(
+        `UPDATE overtime_records SET ot_rate = ?, ot_amount = ?, updated_at = datetime('now') WHERE id = ?`
+      );
+      for (const ot of otRows) {
+        const mKey = String(ot.ot_date || "").slice(0, 7);
+        const locked = db.prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`).get(ot.employee_id, mKey);
+        if (locked) continue;
+        const isHardcoded500 = Math.abs(Number(ot.ot_rate || 0) - 500) < 0.01;
+        if (!isHardcoded500 && ot.source !== "Attendance") continue;
+        const empRow = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(ot.employee_id);
+        if (!empRow) continue;
+        const policy = resolveEmployeePolicy(empRow, globals);
+        const previewRates = computePolicySalary({
+          salaryType: String(empRow.salary_type || "Monthly"),
+          baseSalary: Number(empRow.monthly_salary || 0),
+          policy,
+          presentDays: 0,
+          absentDays: 0,
+          halfDays: 0,
+          paidLeaveDays: 0,
+          unpaidLeaveDays: 0,
+          holidayDays: 0,
+          lateDays: 0,
+          lateMinutes: 0,
+          normalOtHours: 0,
+          holidayOtHours: 0,
+          bonus: 0,
+          otherAllowances: 0,
+          advanceAmount: 0,
+          otherDeductions: 0,
+          manualAdjustment: 0,
+          paidAmount: 0
+        }).rates;
+        const newRate = ot.day_type === "Holiday" ? previewRates.holidayOtRate : previewRates.normalOtRate;
+        const newAmt = round2Local(Number(ot.ot_hours || 0) * newRate);
+        updOt.run(newRate, newAmt, ot.id);
+      }
+    }
+    const salCols = db.prepare(`PRAGMA table_info(salary_payments)`).all().map((c) => c.name);
+    if (salCols.includes("is_locked") && salCols.includes("approval_status")) {
+      const draftSalaries = db.prepare(
+        `SELECT * FROM salary_payments
+         WHERE COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'`
+      ).all();
+      const updSal = db.prepare(
+        `UPDATE salary_payments SET
+         working_days = ?,
+         late_deduction_rate = ?,
+         late_deduction = ?,
+         late_deduction_mode = ?,
+         ot_rate = ?,
+         ot_amount = ?,
+         normal_ot_rate = ?,
+         normal_ot_amount = ?,
+         holiday_ot_rate = ?,
+         holiday_ot_amount = ?,
+         leave_deduction = ?,
+         attendance_deduction = ?,
+         calculated_payable = ?,
+         net_salary = ?,
+         remaining_salary = ?,
+         status = ?,
+         policy_snapshot_json = ?,
+         updated_at = datetime('now')
+       WHERE id = ?`
+      );
+      for (const s of draftSalaries) {
+        const empId = Number(s.employee_id || 0);
+        const empRow = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(empId);
+        if (!empRow) continue;
+        const policy = resolveEmployeePolicy(empRow, globals);
+        const baseSalary = Number(s.base_salary || empRow.monthly_salary || 0);
+        const salaryType = String(s.salary_type || empRow.salary_type || "Monthly");
+        const normalOtHrs = Number(s.normal_ot_hours || 0) > 0 || Number(s.holiday_ot_hours || 0) > 0 ? Number(s.normal_ot_hours || 0) : Number(s.ot_hours || 0);
+        const holidayOtHrs = Number(s.holiday_ot_hours || 0);
+        const calc = computePolicySalary({
+          salaryType,
+          baseSalary,
+          policy,
+          presentDays: Number(s.present_days || 0),
+          absentDays: Number(s.absent_days || 0),
+          halfDays: Number(s.half_days || 0),
+          paidLeaveDays: Number(s.paid_leave_days || 0),
+          unpaidLeaveDays: Number(s.unpaid_leave_days || 0),
+          holidayDays: Number(s.holiday_days || 0),
+          lateDays: Number(s.late_days || 0),
+          lateMinutes: Number(s.late_minutes || 0),
+          lateDeductionOverride: Number(s.late_deduction_manual || 0) === 1 ? Number(s.late_deduction || 0) : null,
+          normalOtHours: normalOtHrs,
+          holidayOtHours: holidayOtHrs,
+          otAmountOverride: Number(s.ot_manual || 0) === 1 ? Number(s.ot_amount || 0) : null,
+          leaveDeductionOverride: Number(s.leave_deduction_manual || 0) === 1 ? Number(s.leave_deduction || 0) : null,
+          bonus: Number(s.bonus || 0),
+          otherAllowances: Number(s.other_allowances || 0),
+          advanceAmount: Number(s.advance_amount || 0),
+          otherDeductions: Number(s.other_deductions || 0),
+          legacyDeductions: Number(s.deductions || 0),
+          manualAdjustment: Number(s.manual_adjustment || 0),
+          paidAmount: Number(s.amount || 0)
+        });
+        const attDedTotal = round2Local(calc.lateDeduction + calc.leaveDeduction + calc.absentHalfDeduction);
+        updSal.run(
+          policy.workingDays,
+          calc.lateDeductionRate,
+          calc.lateDeduction,
+          calc.lateDeductionMode,
+          calc.normalOtRate,
+          calc.totalOtAmount,
+          calc.normalOtRate,
+          calc.normalOtAmount,
+          calc.holidayOtRate,
+          calc.holidayOtAmount,
+          calc.leaveDeduction,
+          attDedTotal,
+          calc.earnedBase,
+          calc.netSalary,
+          calc.remainingSalary,
+          calc.status,
+          JSON.stringify(calc.policySnapshot),
+          Number(s.id)
+        );
+      }
+    }
+    updSetting.run("payroll_divisor_migration_v3", "1");
+  }
+  addColumnIfMissing(db, "employees", "father_name", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "employees", "email", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "employees", "cnic", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "employees", "date_of_birth", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "employees", "employment_status", `TEXT NOT NULL DEFAULT 'Active'`);
+  addColumnIfMissing(db, "employees", "photo_blob", `BLOB`);
+  addColumnIfMissing(db, "employees", "photo_mime", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "employees", "photo_updated_at", `TEXT`);
+  db.exec(`
+    UPDATE employees
+    SET employment_status = 'Inactive'
+    WHERE is_active = 0 AND (employment_status IS NULL OR employment_status = '' OR employment_status = 'Active');
+  `);
+  addColumnIfMissing(db, "salary_payments", "approval_status", `TEXT NOT NULL DEFAULT 'Draft'`);
+  addColumnIfMissing(db, "salary_payments", "is_locked", `INTEGER NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "approved_by", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "salary_payments", "approved_at", `TEXT`);
+  addColumnIfMissing(db, "salary_payments", "finalized_by", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "salary_payments", "finalized_at", `TEXT`);
+  addColumnIfMissing(db, "salary_payments", "locked_by", `TEXT NOT NULL DEFAULT ''`);
+  addColumnIfMissing(db, "salary_payments", "locked_at", `TEXT`);
+  addColumnIfMissing(db, "salary_payments", "normal_ot_hours", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "normal_ot_rate", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "normal_ot_amount", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "holiday_ot_hours", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "holiday_ot_rate", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "holiday_ot_amount", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "late_days", `INTEGER NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "late_deduction_mode", `TEXT NOT NULL DEFAULT 'per_minute'`);
+  addColumnIfMissing(db, "salary_payments", "policy_snapshot_json", `TEXT NOT NULL DEFAULT '{}'`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS leave_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      leave_category TEXT NOT NULL CHECK(leave_category IN ('Paid', 'Unpaid', 'Casual', 'Sick', 'Annual', 'Half-Day')),
+      pay_type TEXT NOT NULL CHECK(pay_type IN ('Paid', 'Unpaid')),
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      total_days REAL NOT NULL DEFAULT 1,
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending', 'Approved', 'Rejected')),
+      approved_by TEXT NOT NULL DEFAULT '',
+      approved_at TEXT,
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_emp ON leave_requests(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_status ON leave_requests(status);
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_dates ON leave_requests(start_date, end_date);
+
+    CREATE TABLE IF NOT EXISTS overtime_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      ot_date TEXT NOT NULL,
+      day_type TEXT NOT NULL DEFAULT 'Normal' CHECK(day_type IN ('Normal', 'Holiday')),
+      ot_hours REAL NOT NULL DEFAULT 0,
+      ot_rate REAL NOT NULL DEFAULT 0,
+      ot_amount REAL NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'Manual' CHECK(source IN ('Attendance', 'Manual')),
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending', 'Approved', 'Rejected')),
+      notes TEXT NOT NULL DEFAULT '',
+      approved_by TEXT NOT NULL DEFAULT '',
+      approved_at TEXT,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(employee_id, ot_date, source),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_overtime_records_emp ON overtime_records(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_overtime_records_date ON overtime_records(ot_date);
+    CREATE INDEX IF NOT EXISTS idx_overtime_records_status ON overtime_records(status);
+
+    CREATE TABLE IF NOT EXISTS employee_advances (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      advance_date TEXT NOT NULL,
+      month_key TEXT NOT NULL DEFAULT '',
+      amount REAL NOT NULL,
+      deducted_in_salary_id INTEGER,
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      status TEXT NOT NULL DEFAULT 'Approved' CHECK(status IN ('Pending', 'Approved', 'Deducted', 'Cancelled')),
+      reason TEXT NOT NULL DEFAULT '',
+      approved_by TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
+      FOREIGN KEY (deducted_in_salary_id) REFERENCES salary_payments(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_advances_emp ON employee_advances(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_advances_month ON employee_advances(month_key);
+    CREATE INDEX IF NOT EXISTS idx_employees_linked_user ON employees(linked_user_id);
+
+    CREATE TABLE IF NOT EXISTS employee_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      doc_type TEXT NOT NULL CHECK(doc_type IN ('CNIC', 'Photo', 'Appointment Letter', 'Other')),
+      title TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      file_blob BLOB NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      uploaded_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_documents_emp ON employee_documents(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_documents_type ON employee_documents(doc_type);
+
+    CREATE TABLE IF NOT EXISTS employee_profile_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      reason TEXT NOT NULL DEFAULT '',
+      edited_by TEXT NOT NULL DEFAULT 'system',
+      edited_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_profile_logs_emp ON employee_profile_logs(employee_id);
+  `);
   const unitsCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM units`).get()?.c ?? 0);
   if (unitsCount === 0) {
     const insertUnit = db.prepare(`INSERT OR IGNORE INTO units (name, description, is_active) VALUES (?, ?, 1)`);
@@ -992,7 +2041,186 @@ function migrateSchema(db) {
       if (row.u) insertUnit.run(row.u, "Imported from existing records");
     }
   }
+  addColumnIfMissing(db, "employee_advances", "entry_type", `TEXT NOT NULL DEFAULT 'Advance'`);
+  addColumnIfMissing(db, "purchase_items", "supplier_catalog_id", `INTEGER REFERENCES supplier_catalog_products(id) ON DELETE SET NULL`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS supplier_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_catalog_products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      category_id INTEGER,
+      unit TEXT NOT NULL DEFAULT 'Pcs',
+      base_rate REAL NOT NULL DEFAULT 0,
+      description TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (category_id) REFERENCES supplier_categories(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_catalog_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER NOT NULL,
+      catalog_product_id INTEGER NOT NULL,
+      supplier_sku TEXT NOT NULL DEFAULT '',
+      default_unit TEXT NOT NULL DEFAULT '',
+      default_unit_cost REAL,
+      notes TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(supplier_id, catalog_product_id),
+      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE,
+      FOREIGN KEY (catalog_product_id) REFERENCES supplier_catalog_products(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_supplier_catalog_links_supplier ON supplier_catalog_links(supplier_id);
+    CREATE INDEX IF NOT EXISTS idx_supplier_catalog_links_product ON supplier_catalog_links(catalog_product_id);
+    CREATE INDEX IF NOT EXISTS idx_supplier_catalog_products_cat ON supplier_catalog_products(category_id);
+  `);
+  const supCatCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM supplier_categories`).get()?.c ?? 0);
+  if (supCatCount === 0) {
+    const insertSupCat = db.prepare(`INSERT OR IGNORE INTO supplier_categories (name, description, is_active) VALUES (?, ?, 1)`);
+    for (const [catName, desc] of DEFAULT_SUPPLIER_CATEGORIES) {
+      insertSupCat.run(catName, desc);
+    }
+  }
+  const existingSupCats = db.prepare(`SELECT DISTINCT trim(category) AS cat FROM suppliers WHERE trim(COALESCE(category, '')) != ''`).all();
+  const ensureSupCat = db.prepare(`INSERT OR IGNORE INTO supplier_categories (name, description, is_active) VALUES (?, ?, 1)`);
+  for (const row of existingSupCats) {
+    if (row.cat) ensureSupCat.run(row.cat, "Imported from existing suppliers");
+  }
+  addColumnIfMissing(db, "salary_payments", "loan_id", `INTEGER`);
+  addColumnIfMissing(db, "salary_payments", "loan_deduction", `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, "salary_payments", "loan_deduction_manual", `INTEGER NOT NULL DEFAULT 0`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cashbook_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entry_code TEXT NOT NULL UNIQUE,
+      entry_date TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('Cash In', 'Cash Out')),
+      category TEXT NOT NULL,
+      amount REAL NOT NULL CHECK(amount > 0),
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      reference_type TEXT NOT NULL DEFAULT '',
+      reference_id INTEGER,
+      employee_id INTEGER,
+      description TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS idx_cashbook_date ON cashbook_entries(entry_date);
+    CREATE INDEX IF NOT EXISTS idx_cashbook_emp ON cashbook_entries(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_cashbook_ref ON cashbook_entries(reference_type, reference_id);
+
+    CREATE TABLE IF NOT EXISTS accounting_journal_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      journal_ref TEXT NOT NULL UNIQUE,
+      entry_date TEXT NOT NULL,
+      source_type TEXT NOT NULL CHECK(source_type IN (
+        'EmployeeLoanIssued',
+        'EmployeeLoanCashRepayment',
+        'EmployeeLoanSalaryDeduction',
+        'EmployeeLoanReversal'
+      )),
+      source_id INTEGER NOT NULL,
+      employee_id INTEGER,
+      debit_account TEXT NOT NULL,
+      credit_account TEXT NOT NULL,
+      amount REAL NOT NULL CHECK(amount > 0),
+      description TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS idx_journal_date ON accounting_journal_entries(entry_date);
+    CREATE INDEX IF NOT EXISTS idx_journal_emp ON accounting_journal_entries(employee_id);
+
+    CREATE TABLE IF NOT EXISTS employee_loans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      loan_code TEXT NOT NULL UNIQUE,
+      employee_id INTEGER NOT NULL,
+      loan_amount REAL NOT NULL CHECK(loan_amount > 0),
+      monthly_installment REAL NOT NULL CHECK(monthly_installment > 0 AND monthly_installment <= loan_amount),
+      total_repaid REAL NOT NULL DEFAULT 0 CHECK(total_repaid >= 0),
+      outstanding_balance REAL NOT NULL CHECK(outstanding_balance >= 0),
+      issue_date TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Completed')),
+      cashbook_entry_id INTEGER,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT,
+      FOREIGN KEY (cashbook_entry_id) REFERENCES cashbook_entries(id) ON DELETE RESTRICT
+    );
+    -- Enforce at DB level: at most ONE active loan per employee at any time.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_loans_one_active
+      ON employee_loans(employee_id) WHERE status = 'Active';
+    CREATE INDEX IF NOT EXISTS idx_employee_loans_emp ON employee_loans(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_loans_status ON employee_loans(status);
+
+    CREATE TABLE IF NOT EXISTS employee_loan_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tx_ref TEXT NOT NULL UNIQUE,
+      loan_id INTEGER NOT NULL,
+      employee_id INTEGER NOT NULL,
+      tx_date TEXT NOT NULL,
+      tx_type TEXT NOT NULL CHECK(tx_type IN (
+        'Loan Issued',
+        'Salary Deduction',
+        'Cash Repayment',
+        'Installment Adjustment'
+      )),
+      amount REAL NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      description TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      balance_after REAL NOT NULL CHECK(balance_after >= 0),
+      related_salary_id INTEGER,
+      related_cashbook_id INTEGER,
+      related_journal_id INTEGER,
+      reversal_of_tx_id INTEGER,
+      is_reversed INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (loan_id) REFERENCES employee_loans(id) ON DELETE RESTRICT,
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT,
+      FOREIGN KEY (related_salary_id) REFERENCES salary_payments(id) ON DELETE RESTRICT,
+      FOREIGN KEY (related_cashbook_id) REFERENCES cashbook_entries(id) ON DELETE RESTRICT,
+      FOREIGN KEY (related_journal_id) REFERENCES accounting_journal_entries(id) ON DELETE RESTRICT,
+      FOREIGN KEY (reversal_of_tx_id) REFERENCES employee_loan_transactions(id) ON DELETE RESTRICT
+    );
+    -- Enforce at DB level: no duplicate non-reversed Salary Deduction for the same loan + payroll.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_loan_tx_unique_salary
+      ON employee_loan_transactions(loan_id, related_salary_id)
+      WHERE tx_type = 'Salary Deduction' AND related_salary_id IS NOT NULL AND is_reversed = 0;
+    CREATE INDEX IF NOT EXISTS idx_loan_tx_loan ON employee_loan_transactions(loan_id);
+    CREATE INDEX IF NOT EXISTS idx_loan_tx_emp ON employee_loan_transactions(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_loan_tx_date ON employee_loan_transactions(tx_date);
+  `);
 }
+var DEFAULT_SUPPLIER_CATEGORIES = [
+  ["Paper & Board", "Art paper, bleach board, kraft, sticker, and offset stocks"],
+  ["Inks & Chemicals", "CMYK offset inks, Pantone spot inks, solvents, and washes"],
+  ["Pre-Press & Plates", "CTP plates, film, chemicals, and pre-press consumables"],
+  ["Finishing Supplies", "Lamination rolls, foils, UV varnish, binding wires, and die rules"],
+  ["Packaging Materials", "Cartons, corrugated boxes, shrink wrap, tape, and strapping"],
+  ["Machine Parts & Maintenance", "Spare rollers, blankets, blades, lubricants, and service parts"],
+  ["General Supplies", "General workshop and commercial press materials"]
+];
 var DEFAULT_UNITS = [
   ["Pcs", "Individual pieces or items"],
   ["Box", "Boxes"],
@@ -1168,7 +2396,11 @@ var DEFAULT_PERMISSIONS = [
   { code: "expenses.manage", module: "Expenses", label: "Record expenses, suppliers & purchases" },
   { code: "employees.manage", module: "HR & Payroll", label: "Manage employees and HR records" },
   { code: "attendance.manage", module: "HR & Payroll", label: "Mark, edit, and report employee attendance" },
+  { code: "leaves.manage", module: "HR & Payroll", label: "Manage, approve, and reject employee leaves" },
+  { code: "overtime.manage", module: "HR & Payroll", label: "Manage, approve, and edit employee overtime" },
   { code: "salaries.view", module: "HR & Payroll", label: "View & process employee salaries" },
+  { code: "salaries.edit", module: "HR & Payroll", label: "Edit employee salaries, deductions, and adjustments" },
+  { code: "salaries.approve", module: "HR & Payroll", label: "Approve, finalize, lock, and unlock monthly payroll" },
   { code: "reports.view", module: "Reports", label: "View and export financial reports" },
   { code: "settings.manage", module: "Settings", label: "Configure company settings & master data" },
   { code: "backups.manage", module: "Backup & Restore", label: "Create and download database backups" },
@@ -1206,7 +2438,42 @@ var DEFAULT_SETTINGS = {
   attendance_office_end: "17:00",
   attendance_break_minutes: "0",
   attendance_grace_minutes: "15",
-  attendance_standard_hours: "8"
+  attendance_standard_hours: "8",
+  // Extended Employee & Payroll Global Defaults
+  salary_default_type: "Monthly",
+  salary_working_days: "30",
+  overtime_divisor: "6",
+  late_deduction_divisor: "8",
+  leave_deduction_days: "1",
+  attendance_weekly_holidays: "Sunday",
+  late_deduction_enabled: "1",
+  late_deduction_mode: "per_hour",
+  late_rate_per_minute: "0",
+  late_rate_per_hour: "0",
+  repeated_late_count: "3",
+  repeated_late_penalty_days: "0.5",
+  overtime_enabled: "1",
+  overtime_normal_multiplier: "1",
+  overtime_holiday_multiplier: "1",
+  overtime_normal_rate_override: "0",
+  overtime_holiday_rate_override: "0",
+  overtime_require_approval: "0",
+  leave_casual_annual_quota: "10",
+  leave_sick_annual_quota: "8",
+  leave_annual_quota: "14",
+  leave_paid_deducts_salary: "0",
+  leave_unpaid_deducts_daily: "1",
+  half_day_deduction_factor: "0.5",
+  half_day_hours_threshold: "0.6",
+  bonus_default_enabled: "1",
+  bonus_default_amount: "0",
+  bonus_default_label: "Performance Bonus",
+  advance_salary_enabled: "1",
+  advance_max_percent: "50",
+  advance_auto_deduct: "1",
+  other_deduction_default_label: "Other Authorized Deduction",
+  other_deduction_default_amount: "0",
+  salary_require_approval: "1"
 };
 var DEFAULT_EXPENSE_CATEGORIES = [
   ["Raw Materials", "Paper, board, inks, plates, and lamination rolls"],
@@ -1250,12 +2517,12 @@ function seedInitialData() {
     const adminId = getRoleId("Administrator");
     for (const pid of permByCode.values()) grant.run(adminId, pid);
     const managerId = getRoleId("Manager");
-    for (const code of ["dashboard.view", "customers.view", "customers.manage", "orders.manage", "invoices.manage", "payments.manage", "expenses.manage", "employees.manage", "attendance.manage", "reports.view"]) {
+    for (const code of ["dashboard.view", "customers.view", "customers.manage", "orders.manage", "invoices.manage", "payments.manage", "expenses.manage", "employees.manage", "attendance.manage", "leaves.manage", "overtime.manage", "reports.view"]) {
       const pid = permByCode.get(code);
       if (pid) grant.run(managerId, pid);
     }
     const accountantId = getRoleId("Accountant");
-    for (const code of ["dashboard.view", "customers.view", "invoices.manage", "payments.manage", "expenses.manage", "employees.manage", "attendance.manage", "salaries.view", "reports.view"]) {
+    for (const code of ["dashboard.view", "customers.view", "invoices.manage", "payments.manage", "expenses.manage", "employees.manage", "attendance.manage", "leaves.manage", "overtime.manage", "salaries.view", "salaries.edit", "reports.view"]) {
       const pid = permByCode.get(code);
       if (pid) grant.run(accountantId, pid);
     }
@@ -1518,7 +2785,7 @@ function syncEnvAdminAccount() {
 // server/routes.ts
 import fs2 from "node:fs";
 import os from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 import { Router } from "express";
 import { z as z3 } from "zod";
 
@@ -1530,8 +2797,8 @@ function calculatePendingBalance(openingBalance, totalInvoiced, totalPaid, debit
   const result = (Number(openingBalance) || 0) + (Number(totalInvoiced) || 0) + (Number(debitAdjustments) || 0) - (Number(creditAdjustments) || 0) - (Number(totalPaid) || 0);
   return Math.round(result * 100) / 100;
 }
-function calculateProfit(sales, expenses) {
-  return Math.round(((Number(sales) || 0) - (Number(expenses) || 0)) * 100) / 100;
+function calculateProfit(sales, expenses, purchases = 0) {
+  return Math.round(((Number(sales) || 0) - (Number(purchases) || 0) - (Number(expenses) || 0)) * 100) / 100;
 }
 function deriveInvoiceStatus(totalAmount, paidAmount, cancelled = false) {
   if (cancelled) return "Cancelled";
@@ -2848,18 +4115,26 @@ var expenseCategorySchema = z.object({
 var paymentMethodSchema = z.object({
   name: z.string().trim().min(2, "Method name is required").max(60)
 });
+var EMPLOYMENT_STATUS_ENUM = z.enum(["Active", "Inactive", "On Leave", "Resigned", "Terminated"]);
+var EMPLOYEE_DOC_TYPE_ENUM = z.enum(["CNIC", "Photo", "Appointment Letter", "Other"]);
 var employeeSchema = z.object({
+  employee_code: z.string().trim().min(2, "Employee ID must be at least 2 characters").max(40).regex(/^[A-Za-z0-9._-]+$/, "Employee ID may only contain letters, numbers, dashes, dots, and underscores").optional(),
   full_name: z.string().trim().min(2).max(120),
+  father_name: z.string().trim().max(120).optional().default(""),
   designation: z.string().trim().min(2).max(80),
   department: z.string().trim().min(2).max(80).default("Production"),
   phone: z.string().trim().max(30).default(""),
+  email: z.string().trim().email("Enter a valid email address").max(120).or(z.literal("")).optional().default(""),
+  cnic: z.string().trim().max(30).optional().default(""),
+  date_of_birth: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format").or(z.literal("")).optional().default(""),
   address: z.string().trim().max(300).default(""),
   monthly_salary: z.coerce.number().finite().min(0).max(5e7),
-  salary_type: z.enum(["Monthly", "Daily", "Contract"]).default("Monthly"),
+  salary_type: z.enum(["Monthly", "Daily", "Hourly", "Contract"]).default("Monthly"),
   emergency_contact: z.string().trim().max(60).default(""),
-  notes: z.string().trim().max(600).default(""),
+  notes: z.string().trim().max(1e3).default(""),
   joining_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   is_active: z.coerce.number().int().min(0).max(1).default(1),
+  employment_status: EMPLOYMENT_STATUS_ENUM.optional(),
   custom_schedule_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
   shift_start_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use valid time format").or(z.literal("")).optional().default(""),
   shift_end_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use valid time format").or(z.literal("")).optional().default(""),
@@ -2874,24 +4149,165 @@ var employeeSchema = z.object({
   standard_working_hours: z.preprocess(
     (v) => v === "" || v === null || v === void 0 ? null : v,
     z.coerce.number().finite().min(1).max(24).nullable()
-  ).optional()
+  ).optional(),
+  linked_user_id: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 || Number(v) === 0 ? null : v,
+    z.coerce.number().int().positive().nullable()
+  ).optional(),
+  custom_policy_enabled: z.coerce.number().int().min(0).max(1).optional(),
+  working_days_per_month: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(1).max(31).nullable()
+  ).optional(),
+  overtime_divisor: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().finite().min(0).max(24).nullable()
+  ).optional(),
+  late_deduction_divisor: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().finite().min(0).max(24).nullable()
+  ).optional(),
+  paid_leave_deducts_salary: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(0).max(1).nullable()
+  ).optional(),
+  unpaid_leave_deducts_daily: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(0).max(1).nullable()
+  ).optional(),
+  edit_reason: z.string().trim().max(300).optional().default("")
 });
+var employeeProfileUpdateSchema = z.object({
+  employee_code: z.string().trim().min(2, "Employee ID must be at least 2 characters").max(40).regex(/^[A-Za-z0-9._-]+$/, "Employee ID may only contain letters, numbers, dashes, dots, and underscores").optional(),
+  full_name: z.string().trim().min(2, "Full name is required").max(120),
+  father_name: z.string().trim().max(120).default(""),
+  phone: z.string().trim().max(30).default(""),
+  email: z.string().trim().email("Enter a valid email address").max(120).or(z.literal("")).default(""),
+  address: z.string().trim().max(300).default(""),
+  cnic: z.string().trim().max(30).default(""),
+  date_of_birth: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format").or(z.literal("")).default(""),
+  joining_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Joining date must be YYYY-MM-DD"),
+  designation: z.string().trim().min(2, "Designation is required").max(80),
+  department: z.string().trim().min(2, "Department is required").max(80),
+  monthly_salary: z.coerce.number().finite().min(0).max(5e7),
+  salary_type: z.enum(["Monthly", "Daily", "Hourly", "Contract"]).optional(),
+  employment_status: EMPLOYMENT_STATUS_ENUM.default("Active"),
+  emergency_contact: z.string().trim().max(100).default(""),
+  notes: z.string().trim().max(1e3).default(""),
+  edit_reason: z.string().trim().max(300).optional().default("")
+});
+var employeePhotoUploadSchema = z.object({
+  data_url: z.string().min(20, "Image data is required").max(8e6, "Image payload is too large"),
+  reason: z.string().trim().max(300).optional().default("")
+});
+var employeeDocumentUploadSchema = z.object({
+  doc_type: EMPLOYEE_DOC_TYPE_ENUM,
+  title: z.string().trim().min(2, "Document title is required").max(140),
+  file_name: z.string().trim().min(1, "File name is required").max(200),
+  data_url: z.string().min(20, "Document file is required").max(15e6, "Document payload is too large"),
+  notes: z.string().trim().max(500).optional().default("")
+});
+var employeeDocumentUpdateSchema = z.object({
+  doc_type: EMPLOYEE_DOC_TYPE_ENUM.optional(),
+  title: z.string().trim().min(2, "Document title is required").max(140).optional(),
+  file_name: z.string().trim().min(1).max(200).optional(),
+  data_url: z.string().min(20).max(15e6).optional(),
+  notes: z.string().trim().max(500).optional()
+});
+var optNullableNum = (min, max, isInt = false) => z.preprocess(
+  (v) => v === "" || v === null || v === void 0 ? null : v,
+  (isInt ? z.coerce.number().int().min(min).max(max) : z.coerce.number().finite().min(min).max(max)).nullable()
+).optional().default(null);
 var employeeScheduleSchema = z.object({
   custom_schedule_enabled: z.coerce.number().int().min(0).max(1).default(0),
   shift_start_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use valid time format").or(z.literal("")).default(""),
   shift_end_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use valid time format").or(z.literal("")).default(""),
-  break_duration_minutes: z.preprocess(
+  break_duration_minutes: optNullableNum(0, 480, true),
+  grace_period_minutes: optNullableNum(0, 240, true),
+  standard_working_hours: optNullableNum(1, 24, false)
+});
+var employeePolicySettingsSchema = z.object({
+  monthly_salary: z.coerce.number().finite().min(0).max(5e7).optional(),
+  salary_type: z.enum(["Monthly", "Daily", "Hourly", "Contract"]).optional(),
+  linked_user_id: optNullableNum(1, 1e9, true),
+  custom_schedule_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
+  shift_start_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use valid time format").or(z.literal("")).optional().default(""),
+  shift_end_time: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use valid time format").or(z.literal("")).optional().default(""),
+  break_duration_minutes: optNullableNum(0, 480, true),
+  grace_period_minutes: optNullableNum(0, 240, true),
+  standard_working_hours: optNullableNum(1, 24, false),
+  custom_policy_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
+  weekly_holidays: z.string().trim().max(100).nullable().optional().default(null),
+  working_days_per_month: optNullableNum(1, 31, true),
+  overtime_divisor: optNullableNum(0, 24, false),
+  late_deduction_divisor: optNullableNum(0, 24, false),
+  paid_leave_deducts_salary: optNullableNum(0, 1, true),
+  unpaid_leave_deducts_daily: optNullableNum(0, 1, true),
+  late_deduction_mode: z.enum(["per_minute", "per_hour", "repeated_late", "none"]).nullable().optional().default(null),
+  late_rate_per_minute: optNullableNum(0, 1e5, false),
+  late_rate_per_hour: optNullableNum(0, 1e6, false),
+  repeated_late_count: optNullableNum(1, 31, true),
+  repeated_late_penalty_days: optNullableNum(0, 10, false),
+  overtime_normal_multiplier: optNullableNum(0, 10, false),
+  overtime_holiday_multiplier: optNullableNum(0, 10, false),
+  overtime_normal_rate: optNullableNum(0, 1e6, false),
+  overtime_holiday_rate: optNullableNum(0, 1e6, false),
+  casual_leave_quota: optNullableNum(0, 365, true),
+  sick_leave_quota: optNullableNum(0, 365, true),
+  annual_leave_quota: optNullableNum(0, 365, true),
+  half_day_deduction_factor: optNullableNum(0, 1, false),
+  default_bonus: optNullableNum(0, 1e7, false),
+  default_other_deduction: optNullableNum(0, 1e7, false),
+  reason: z.string().trim().max(300).optional().default("")
+});
+var leaveRequestCreateSchema = z.object({
+  employee_id: z.coerce.number().int().positive("Please select an employee"),
+  leave_category: z.enum(["Paid", "Unpaid", "Casual", "Sick", "Annual", "Half-Day"]),
+  start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD"),
+  end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD"),
+  total_days: z.coerce.number().finite().positive("Total days must be positive").max(365).optional(),
+  reason: z.string().trim().max(500).default(""),
+  status: z.enum(["Pending", "Approved", "Rejected"]).optional()
+});
+var leaveRequestActionSchema = z.object({
+  status: z.enum(["Approved", "Rejected"]),
+  rejection_reason: z.string().trim().max(400).optional().default("")
+});
+var overtimeRecordSchema = z.object({
+  employee_id: z.coerce.number().int().positive("Please select an employee"),
+  ot_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
+  day_type: z.enum(["Normal", "Holiday"]).default("Normal"),
+  ot_hours: z.coerce.number().finite().min(0, "Hours cannot be negative").max(24),
+  ot_rate: z.preprocess(
     (v) => v === "" || v === null || v === void 0 ? null : v,
-    z.coerce.number().int().min(0).max(480).nullable()
-  ).optional().default(null),
-  grace_period_minutes: z.preprocess(
-    (v) => v === "" || v === null || v === void 0 ? null : v,
-    z.coerce.number().int().min(0).max(240).nullable()
-  ).optional().default(null),
-  standard_working_hours: z.preprocess(
-    (v) => v === "" || v === null || v === void 0 ? null : v,
-    z.coerce.number().finite().min(1).max(24).nullable()
-  ).optional().default(null)
+    z.coerce.number().finite().min(0).max(1e6).nullable()
+  ).optional(),
+  status: z.enum(["Pending", "Approved", "Rejected"]).optional(),
+  notes: z.string().trim().max(400).default("")
+});
+var overtimeActionSchema = z.object({
+  status: z.enum(["Approved", "Rejected"]),
+  notes: z.string().trim().max(400).optional().default("")
+});
+var employeeAdvanceSchema = z.object({
+  employee_id: z.coerce.number().int().positive("Please select an employee"),
+  advance_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
+  month_key: z.string().trim().regex(/^\d{4}-\d{2}$/).or(z.literal("")).optional().default(""),
+  entry_type: z.enum(["Advance", "Deduction", "Bonus"]).optional().default("Advance"),
+  amount: z.coerce.number().finite().positive("Amount must be positive").max(5e7),
+  payment_method: z.string().trim().max(60).default("Cash"),
+  status: z.enum(["Pending", "Approved", "Deducted", "Cancelled"]).optional().default("Approved"),
+  reason: z.string().trim().max(400).default("")
+});
+var salaryWorkflowActionSchema = z.object({
+  reason: z.string().trim().max(300).optional().default("")
+});
+var bulkPayrollGenerateSchema = z.object({
+  month_key: z.string().regex(/^\d{4}-\d{2}$/, "Month must be YYYY-MM"),
+  employee_ids: z.array(z.coerce.number().int().positive()).optional(),
+  payment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  payment_method: z.string().trim().max(60).optional().default("Bank Transfer"),
+  auto_mark_unpaid: z.boolean().optional().default(true)
 });
 var supplierSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -2924,8 +4340,29 @@ var supplierProductUpdateSchema = z.object({
   notes: z.string().trim().max(400).default(""),
   is_active: z.coerce.number().int().min(0).max(1).default(1)
 });
+var supplierMasterCategorySchema = z.object({
+  name: z.string().trim().min(1, "Category name is required").max(120),
+  description: z.string().trim().max(400).optional().default(""),
+  is_active: z.coerce.number().int().min(0).max(1).optional().default(1)
+});
+var supplierMasterProductSchema = z.object({
+  name: z.string().trim().min(1, "Product name is required").max(120),
+  code: z.string().trim().max(40).optional().default(""),
+  category_id: z.coerce.number().int().positive().nullable().optional(),
+  unit: z.string().trim().max(30).optional().default("Pcs"),
+  base_rate: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? 0 : v,
+    z.coerce.number().finite().min(0, "Purchase price cannot be negative").max(1e8)
+  ).optional().default(0),
+  description: z.string().trim().max(400).optional().default(""),
+  is_active: z.coerce.number().int().min(0).max(1).optional().default(1),
+  supplier_id: z.coerce.number().int().positive().nullable().optional(),
+  supplier_sku: z.string().trim().max(60).optional().default(""),
+  assign_to_supplier: z.boolean().optional().default(false)
+});
 var purchaseItemSchema = z.object({
   product_id: z.coerce.number().int().positive().nullable().optional(),
+  supplier_catalog_id: z.coerce.number().int().positive().nullable().optional(),
   item_name: z.string().trim().min(1, "Item name is required").max(200),
   quantity: z.coerce.number().finite().positive("Quantity must be greater than zero"),
   unit: z.string().trim().min(1, "Unit is required").max(30),
@@ -3002,7 +4439,15 @@ var attendanceEntrySchema = z.object({
   check_out: z.string().trim().regex(TIME_HHMM_REGEX, "Use HH:MM (24-hour) format").or(z.literal("")).default(""),
   notes: z.string().trim().max(400).default(""),
   edit_reason: z.string().trim().max(300).optional().default(""),
-  manual_edit: z.boolean().optional().default(false)
+  manual_edit: z.boolean().optional().default(false),
+  override_late_minutes: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional(),
+  override_overtime_minutes: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional()
 });
 var attendanceUpdateSchema = z.object({
   status: ATTENDANCE_STATUS_ENUM,
@@ -3011,7 +4456,15 @@ var attendanceUpdateSchema = z.object({
   check_out: z.string().trim().regex(TIME_HHMM_REGEX, "Use HH:MM (24-hour) format").or(z.literal("")).default(""),
   notes: z.string().trim().max(400).default(""),
   edit_reason: z.string().trim().max(300).optional().default(""),
-  manual_edit: z.boolean().optional().default(true)
+  manual_edit: z.boolean().optional().default(true),
+  override_late_minutes: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional(),
+  override_overtime_minutes: z.preprocess(
+    (v) => v === "" || v === null || v === void 0 ? null : v,
+    z.coerce.number().int().min(0).max(1440).nullable()
+  ).optional()
 });
 var attendanceCheckInSchema = z.object({
   employee_id: z.coerce.number().int().positive("Please select an employee"),
@@ -3042,8 +4495,10 @@ var salaryPaymentSchema = z.object({
   employee_id: z.coerce.number().int().positive(),
   month_label: z.string().trim().min(3).max(40),
   month_key: z.string().trim().regex(/^\d{4}-\d{2}$/).or(z.literal("")).optional().default(""),
-  salary_type: z.enum(["Monthly", "Daily", "Contract"]).optional(),
+  salary_type: z.enum(["Monthly", "Daily", "Hourly", "Contract"]).optional(),
   working_days: z.coerce.number().int().min(1).max(31).optional(),
+  overtime_divisor: z.coerce.number().finite().min(0).max(24).optional(),
+  late_deduction_divisor: z.coerce.number().finite().min(0).max(24).optional(),
   base_salary: z.coerce.number().finite().min(0),
   present_days: z.coerce.number().finite().min(0).max(31).optional(),
   absent_days: z.coerce.number().finite().min(0).max(31).optional(),
@@ -3051,7 +4506,9 @@ var salaryPaymentSchema = z.object({
   paid_leave_days: z.coerce.number().finite().min(0).max(31).optional(),
   unpaid_leave_days: z.coerce.number().finite().min(0).max(31).optional(),
   holiday_days: z.coerce.number().finite().min(0).max(31).optional(),
+  late_days: z.coerce.number().int().min(0).max(31).optional(),
   late_minutes: z.coerce.number().finite().min(0).max(5e4).optional(),
+  late_deduction_mode: z.enum(["per_minute", "per_hour", "repeated_late", "none"]).optional(),
   late_deduction_rate: z.coerce.number().finite().min(0).max(1e5).optional(),
   late_deduction: z.coerce.number().finite().min(0).max(1e7).optional(),
   late_deduction_manual: z.boolean().optional(),
@@ -3059,11 +4516,20 @@ var salaryPaymentSchema = z.object({
   ot_rate: z.coerce.number().finite().min(0).max(1e5).optional(),
   ot_amount: z.coerce.number().finite().min(0).max(1e7).optional(),
   ot_manual: z.boolean().optional(),
+  normal_ot_hours: z.coerce.number().finite().min(0).max(1e3).optional(),
+  normal_ot_rate: z.coerce.number().finite().min(0).max(1e5).optional(),
+  normal_ot_amount: z.coerce.number().finite().min(0).max(1e7).optional(),
+  holiday_ot_hours: z.coerce.number().finite().min(0).max(1e3).optional(),
+  holiday_ot_rate: z.coerce.number().finite().min(0).max(1e5).optional(),
+  holiday_ot_amount: z.coerce.number().finite().min(0).max(1e7).optional(),
   leave_deduction: z.coerce.number().finite().min(0).max(1e7).optional(),
   leave_deduction_manual: z.boolean().optional(),
   other_allowances: z.coerce.number().finite().min(0).max(1e7).optional().default(0),
   other_deductions: z.coerce.number().finite().min(0).max(1e7).optional().default(0),
   advance_amount: z.coerce.number().finite().min(0).default(0),
+  loan_id: z.coerce.number().int().positive().nullable().optional(),
+  loan_deduction: z.coerce.number().finite().min(0).max(1e7).optional().default(0),
+  loan_deduction_manual: z.boolean().optional(),
   deductions: z.coerce.number().finite().min(0).default(0),
   bonus: z.coerce.number().finite().min(0).default(0),
   manual_adjustment: z.coerce.number().finite().min(-1e7).max(1e7).optional().default(0),
@@ -3074,6 +4540,30 @@ var salaryPaymentSchema = z.object({
   payment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   payment_method: z.string().trim().max(60).default("Bank Transfer"),
   notes: z.string().trim().max(400).default("")
+});
+var employeeLoanCreateSchema = z.object({
+  loan_amount: z.coerce.number().finite().positive("Loan amount must be greater than zero").max(5e7),
+  monthly_installment: z.coerce.number().finite().positive("Monthly installment must be greater than zero").max(5e7),
+  issue_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD date format"),
+  payment_method: z.string().trim().min(1).max(60).default("Cash"),
+  reason: z.string().trim().max(250).default(""),
+  notes: z.string().trim().max(500).default("")
+});
+var employeeLoanRepaymentSchema = z.object({
+  amount: z.coerce.number().finite().positive("Repayment amount must be greater than zero").max(5e7),
+  repayment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD date format"),
+  payment_method: z.string().trim().min(1).max(60).default("Cash"),
+  description: z.string().trim().max(250).default("Manual cash repayment"),
+  notes: z.string().trim().max(500).default("")
+});
+var employeeLoanAdjustSchema = z.object({
+  monthly_installment: z.coerce.number().finite().positive("Monthly installment must be greater than zero").max(5e7),
+  effective_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD date format").optional(),
+  reason: z.string().trim().min(2, "Please provide a brief reason").max(250),
+  notes: z.string().trim().max(500).default("")
+});
+var employeeLoanReverseSchema = z.object({
+  reason: z.string().trim().min(3, "Please provide a reversal reason").max(300)
 });
 var createUserSchema = z.object({
   username: z.string().trim().min(3).max(40).regex(/^[a-zA-Z0-9._-]+$/),
@@ -3133,455 +4623,6 @@ var productPropagateUpdateSchema = z.object({
   default_finishing: z.string().trim().max(120).optional().default(""),
   default_printing_sides: z.string().trim().max(60).optional().default("")
 });
-
-// src/lib/attendanceMath.ts
-var MONTH_NAMES = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December"
-];
-function round2(val) {
-  return Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
-}
-function toMonthKey(input) {
-  if (!input) {
-    const now = /* @__PURE__ */ new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  }
-  if (typeof input === "string") {
-    const match = input.trim().match(/^(\d{4})-(\d{2})/);
-    if (match) return `${match[1]}-${match[2]}`;
-    return toMonthKey(new Date(input));
-  }
-  return `${input.getFullYear()}-${String(input.getMonth() + 1).padStart(2, "0")}`;
-}
-function isValidMonthKey(monthKey) {
-  const m = String(monthKey || "").trim().match(/^(\d{4})-(\d{2})$/);
-  if (!m) return false;
-  const month = Number(m[2]);
-  return month >= 1 && month <= 12;
-}
-function monthKeyToLabel(monthKey) {
-  if (!isValidMonthKey(monthKey)) return monthKey;
-  const [yStr, mStr] = monthKey.split("-");
-  const idx = parseInt(mStr, 10) - 1;
-  return `${MONTH_NAMES[idx]} ${yStr}`;
-}
-function monthLabelToKey(label) {
-  const raw = String(label || "").trim();
-  if (isValidMonthKey(raw)) return raw;
-  const parts = raw.split(/\s+/);
-  if (parts.length === 2) {
-    const mIdx = MONTH_NAMES.findIndex((n) => n.toLowerCase().startsWith(parts[0].toLowerCase().slice(0, 3)));
-    const yr = parseInt(parts[1], 10);
-    if (mIdx >= 0 && yr >= 2e3 && yr <= 2100) {
-      return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
-    }
-  }
-  return "";
-}
-function getDaysInMonth(monthKey) {
-  if (!isValidMonthKey(monthKey)) return 30;
-  const [y, m] = monthKey.split("-").map(Number);
-  return new Date(y, m, 0).getDate();
-}
-function getMonthDateBounds(monthKey) {
-  const key = isValidMonthKey(monthKey) ? monthKey : toMonthKey();
-  const daysInMonth = getDaysInMonth(key);
-  return {
-    from: `${key}-01`,
-    to: `${key}-${String(daysInMonth).padStart(2, "0")}`,
-    daysInMonth
-  };
-}
-function summarizeAttendanceRecords(records, monthKey) {
-  const key = isValidMonthKey(monthKey) ? monthKey : toMonthKey();
-  const daysInMonth = getDaysInMonth(key);
-  const byDate = /* @__PURE__ */ new Map();
-  for (const r of records) {
-    const d = String(r.attendance_date || "").slice(0, 10);
-    if (!d.startsWith(`${key}-`)) continue;
-    byDate.set(d, r);
-  }
-  let presentDays = 0;
-  let absentDays = 0;
-  let halfDays = 0;
-  let paidLeaveDays = 0;
-  let unpaidLeaveDays = 0;
-  let holidayDays = 0;
-  let totalWorkMinutes = 0;
-  let totalOvertimeMinutes = 0;
-  let totalLateMinutes = 0;
-  let totalEarlyDepartureMinutes = 0;
-  let lateDays = 0;
-  let earlyDepartureDays = 0;
-  let overtimeDays = 0;
-  for (const r of byDate.values()) {
-    switch (r.status) {
-      case "Present":
-        presentDays += 1;
-        break;
-      case "Absent":
-        absentDays += 1;
-        break;
-      case "Half Day":
-        halfDays += 1;
-        break;
-      case "Leave":
-        if (r.leave_type === "Unpaid") unpaidLeaveDays += 1;
-        else paidLeaveDays += 1;
-        break;
-      case "Holiday":
-        holidayDays += 1;
-        break;
-      default:
-        break;
-    }
-    const workM = Math.max(0, Number(r.work_minutes) || 0);
-    if (workM > 0) {
-      totalWorkMinutes += workM;
-    } else if ((r.status === "Present" || r.status === "Half Day") && r.check_in && r.check_out) {
-      const m1 = parseTimeToMinutes(r.check_in);
-      const m2 = parseTimeToMinutes(r.check_out);
-      if (m1 !== null && m2 !== null && m2 > m1) {
-        totalWorkMinutes += m2 - m1;
-      }
-    }
-    const lateM = Math.max(0, Number(r.late_minutes) || 0);
-    if (lateM > 0) {
-      totalLateMinutes += lateM;
-      lateDays += 1;
-    }
-    const earlyM = Math.max(0, Number(r.early_departure_minutes) || 0);
-    if (earlyM > 0) {
-      totalEarlyDepartureMinutes += earlyM;
-      earlyDepartureDays += 1;
-    }
-    const otM = Math.max(0, Number(r.overtime_minutes) || 0);
-    if (otM > 0) {
-      totalOvertimeMinutes += otM;
-      overtimeDays += 1;
-    }
-  }
-  const leaveDays = paidLeaveDays + unpaidLeaveDays;
-  const totalMarked = byDate.size;
-  const unmarkedDays = Math.max(0, daysInMonth - totalMarked);
-  const effectivePaidDays = round2(presentDays + paidLeaveDays + holidayDays + halfDays * 0.5);
-  const workingMarked = presentDays + absentDays + halfDays + leaveDays;
-  const attendanceRate = workingMarked > 0 ? round2((presentDays + paidLeaveDays + halfDays * 0.5) / workingMarked * 100) : 0;
-  return {
-    monthKey: key,
-    daysInMonth,
-    totalMarked,
-    unmarkedDays,
-    presentDays,
-    absentDays,
-    halfDays,
-    leaveDays,
-    paidLeaveDays,
-    unpaidLeaveDays,
-    holidayDays,
-    effectivePaidDays,
-    attendanceRate,
-    totalWorkMinutes,
-    totalOvertimeMinutes,
-    totalLateMinutes,
-    totalEarlyDepartureMinutes,
-    lateDays,
-    earlyDepartureDays,
-    overtimeDays
-  };
-}
-function calculateAttendanceSalary(input) {
-  const normalizedType = input.salaryType === "Daily" ? "Daily" : input.salaryType === "Contract" ? "Contract" : "Monthly";
-  const baseRate = Math.max(0, Number(input.baseRate) || 0);
-  const workingDays = Math.max(1, Math.min(31, Math.floor(Number(input.workingDays) || 30)));
-  const presentDays = Math.max(0, Number(input.presentDays) || 0);
-  const absentDays = Math.max(0, Number(input.absentDays) || 0);
-  const halfDays = Math.max(0, Number(input.halfDays) || 0);
-  const paidLeaveDays = Math.max(0, Number(input.paidLeaveDays) || 0);
-  const unpaidLeaveDays = Math.max(0, Number(input.unpaidLeaveDays) || 0);
-  const holidayDays = Math.max(0, Number(input.holidayDays) || 0);
-  const bonus = Math.max(0, Number(input.bonus) || 0);
-  const advanceAmount = Math.max(0, Number(input.advanceAmount) || 0);
-  const deductions = Math.max(0, Number(input.deductions) || 0);
-  const manualAdjustment = Number.isFinite(Number(input.manualAdjustment)) ? Number(input.manualAdjustment) : 0;
-  const paidAmount = Math.max(0, Number(input.paidAmount) || 0);
-  const effectivePaidDays = round2(presentDays + paidLeaveDays + holidayDays + halfDays * 0.5);
-  const unpaidDayUnits = round2(absentDays + unpaidLeaveDays + halfDays * 0.5);
-  let dailyRate = 0;
-  let attendanceDeduction = 0;
-  let earnedPayable = 0;
-  if (normalizedType === "Daily") {
-    dailyRate = round2(baseRate);
-    attendanceDeduction = round2(unpaidDayUnits * dailyRate);
-    earnedPayable = round2(effectivePaidDays * dailyRate);
-  } else {
-    dailyRate = round2(baseRate / workingDays);
-    attendanceDeduction = Math.min(baseRate, round2(unpaidDayUnits * (baseRate / workingDays)));
-    earnedPayable = Math.max(0, round2(baseRate - attendanceDeduction));
-  }
-  const netPayable = Math.max(
-    0,
-    round2(earnedPayable + bonus + manualAdjustment - advanceAmount - deductions)
-  );
-  const remainingSalary = Math.max(0, round2(netPayable - paidAmount));
-  let status = "Pending";
-  if (netPayable <= 0 || paidAmount >= netPayable - 5e-3) {
-    status = "Paid";
-  } else if (paidAmount > 0) {
-    status = "Partially Paid";
-  }
-  return {
-    salaryType: normalizedType,
-    dailyRate,
-    effectivePaidDays,
-    unpaidDayUnits,
-    attendanceDeduction,
-    earnedPayable,
-    netPayable,
-    remainingSalary,
-    status
-  };
-}
-var DEFAULT_ATTENDANCE_SETTINGS = {
-  officeStart: "09:00",
-  officeEnd: "17:00",
-  breakMinutes: 0,
-  graceMinutes: 15,
-  standardHours: 8
-};
-function parseTimeToMinutes(timeStr) {
-  if (!timeStr) return null;
-  const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return null;
-  const hh = Number(m[1]);
-  const mm = Number(m[2]);
-  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
-    return null;
-  }
-  return hh * 60 + mm;
-}
-function isValidTimeHHMM(value) {
-  return parseTimeToMinutes(value) !== null;
-}
-function getCurrentTimeHHMM(now = /* @__PURE__ */ new Date()) {
-  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-}
-function extractAttendanceSettings(settings) {
-  const rawStart = String(settings?.attendance_office_start || "").trim();
-  const rawEnd = String(settings?.attendance_office_end || "").trim();
-  const rawBreak = Number(settings?.attendance_break_minutes);
-  const rawGrace = Number(settings?.attendance_grace_minutes);
-  const rawStd = Number(settings?.attendance_standard_hours);
-  return {
-    officeStart: isValidTimeHHMM(rawStart) ? rawStart : DEFAULT_ATTENDANCE_SETTINGS.officeStart,
-    officeEnd: isValidTimeHHMM(rawEnd) ? rawEnd : DEFAULT_ATTENDANCE_SETTINGS.officeEnd,
-    breakMinutes: Number.isFinite(rawBreak) && rawBreak >= 0 && rawBreak <= 480 ? Math.round(rawBreak) : DEFAULT_ATTENDANCE_SETTINGS.breakMinutes,
-    graceMinutes: Number.isFinite(rawGrace) && rawGrace >= 0 && rawGrace <= 240 ? Math.round(rawGrace) : DEFAULT_ATTENDANCE_SETTINGS.graceMinutes,
-    standardHours: Number.isFinite(rawStd) && rawStd >= 1 && rawStd <= 24 ? round2(rawStd) : DEFAULT_ATTENDANCE_SETTINGS.standardHours
-  };
-}
-function resolveEmployeeDutySchedule(employee, defaults = DEFAULT_ATTENDANCE_SETTINGS) {
-  const customEnabled = Number(employee?.custom_schedule_enabled) === 1 || employee?.custom_schedule_enabled === true;
-  if (!customEnabled) {
-    return { ...defaults, isCustom: false };
-  }
-  const officeStart = employee?.shift_start_time && isValidTimeHHMM(employee.shift_start_time) ? employee.shift_start_time : defaults.officeStart;
-  const officeEnd = employee?.shift_end_time && isValidTimeHHMM(employee.shift_end_time) ? employee.shift_end_time : defaults.officeEnd;
-  const breakMinutes = employee?.break_duration_minutes !== null && employee?.break_duration_minutes !== void 0 && Number.isFinite(Number(employee.break_duration_minutes)) && Number(employee.break_duration_minutes) >= 0 ? Math.round(Number(employee.break_duration_minutes)) : defaults.breakMinutes;
-  const graceMinutes = employee?.grace_period_minutes !== null && employee?.grace_period_minutes !== void 0 && Number.isFinite(Number(employee.grace_period_minutes)) && Number(employee.grace_period_minutes) >= 0 ? Math.round(Number(employee.grace_period_minutes)) : defaults.graceMinutes;
-  const standardHours = employee?.standard_working_hours !== null && employee?.standard_working_hours !== void 0 && Number.isFinite(Number(employee.standard_working_hours)) && Number(employee.standard_working_hours) >= 1 ? round2(Number(employee.standard_working_hours)) : defaults.standardHours;
-  return {
-    officeStart,
-    officeEnd,
-    breakMinutes,
-    graceMinutes,
-    standardHours,
-    isCustom: true
-  };
-}
-function calculateDailyAttendanceMetrics(params) {
-  const { schedule } = params;
-  const status = params.currentStatus || "Present";
-  const startMins = parseTimeToMinutes(schedule.officeStart) ?? 540;
-  const endMins = parseTimeToMinutes(schedule.officeEnd) ?? 1020;
-  const graceMins = Math.max(0, Math.round(Number(schedule.graceMinutes) || 0));
-  const configuredBreak = Math.max(0, Math.round(Number(schedule.breakMinutes) || 0));
-  const standardMins = Math.max(60, Math.round((Number(schedule.standardHours) || 8) * 60));
-  if (status === "Absent" || status === "Leave" || status === "Holiday") {
-    return {
-      grossWorkMinutes: 0,
-      breakMinutes: 0,
-      workMinutes: 0,
-      lateMinutes: 0,
-      earlyDepartureMinutes: 0,
-      overtimeMinutes: 0,
-      isLate: false,
-      isEarlyDeparture: false,
-      hasOvertime: false,
-      suggestedStatus: status
-    };
-  }
-  const inMins = parseTimeToMinutes(params.checkIn);
-  const outMins = parseTimeToMinutes(params.checkOut);
-  let lateMinutes = 0;
-  if (inMins !== null) {
-    const rawLate = inMins - startMins;
-    lateMinutes = rawLate > graceMins ? rawLate : 0;
-  }
-  let grossWorkMinutes = 0;
-  let breakMinutes = 0;
-  let workMinutes = 0;
-  let earlyDepartureMinutes = 0;
-  let overtimeMinutes = 0;
-  if (inMins !== null && outMins !== null && outMins > inMins) {
-    grossWorkMinutes = outMins - inMins;
-    breakMinutes = configuredBreak > 0 && grossWorkMinutes > Math.max(240, configuredBreak) ? configuredBreak : 0;
-    workMinutes = Math.max(0, grossWorkMinutes - breakMinutes);
-    if (outMins < endMins) {
-      earlyDepartureMinutes = endMins - outMins;
-    }
-    if (workMinutes > standardMins) {
-      overtimeMinutes = workMinutes - standardMins;
-    }
-  } else if (outMins !== null && inMins === null && outMins < endMins) {
-    earlyDepartureMinutes = endMins - outMins;
-  }
-  let suggestedStatus = "Present";
-  if (inMins !== null && outMins !== null && outMins > inMins) {
-    suggestedStatus = workMinutes < Math.round(standardMins * 0.6) ? "Half Day" : "Present";
-  } else if (status === "Half Day") {
-    suggestedStatus = "Half Day";
-  }
-  return {
-    grossWorkMinutes,
-    breakMinutes,
-    workMinutes,
-    lateMinutes,
-    earlyDepartureMinutes,
-    overtimeMinutes,
-    isLate: lateMinutes > 0,
-    isEarlyDeparture: earlyDepartureMinutes > 0,
-    hasOvertime: overtimeMinutes > 0,
-    suggestedStatus
-  };
-}
-function round4(n) {
-  return Math.round((Number.isFinite(n) ? n : 0) * 1e4) / 1e4;
-}
-function calculateAdvancedSalary(input) {
-  const rawType = input.salaryType;
-  const salaryType = rawType === "Daily" ? "Daily" : rawType === "Contract" ? "Contract" : "Monthly";
-  const baseSalary = Math.max(0, Number(input.baseSalary) || 0);
-  const workingDays = Math.max(1, Math.min(31, Math.floor(Number(input.workingDays) || 30)));
-  const standardHours = Math.max(1, Math.min(24, Number(input.standardHours) || DEFAULT_ATTENDANCE_SETTINGS.standardHours));
-  const presentDays = Math.max(0, Number(input.presentDays) || 0);
-  const absentDays = Math.max(0, Number(input.absentDays) || 0);
-  const halfDays = Math.max(0, Number(input.halfDays) || 0);
-  const paidLeaveDays = Math.max(0, Number(input.paidLeaveDays) || 0);
-  const unpaidLeaveDays = Math.max(0, Number(input.unpaidLeaveDays) || 0);
-  const holidayDays = Math.max(0, Number(input.holidayDays) || 0);
-  const dailySalary = salaryType === "Daily" ? round2(baseSalary) : round2(baseSalary / workingDays);
-  const hourlyRate = standardHours > 0 ? round2(dailySalary / standardHours) : 0;
-  const defaultLateRatePerMin = standardHours > 0 ? round4(dailySalary / (standardHours * 60)) : 0;
-  const lateMinutes = Math.max(0, Math.round(Number(input.lateMinutes) || 0));
-  const lateDeductionRate = input.lateDeductionRate !== void 0 && Number.isFinite(Number(input.lateDeductionRate)) && Number(input.lateDeductionRate) >= 0 ? round4(Number(input.lateDeductionRate)) : defaultLateRatePerMin;
-  const lateDeductionManual = Boolean(input.lateDeductionManual);
-  const autoLateDeduction = round2(lateMinutes * lateDeductionRate);
-  const lateDeduction = lateDeductionManual ? Math.max(0, round2(Number(input.lateDeduction) || 0)) : autoLateDeduction;
-  const otHours = Math.max(0, round2(Number(input.otHours) || 0));
-  const otRate = input.otRate !== void 0 && Number.isFinite(Number(input.otRate)) && Number(input.otRate) >= 0 ? round2(Number(input.otRate)) : hourlyRate;
-  const otManual = Boolean(input.otManual);
-  const autoOtAmount = round2(otHours * otRate);
-  const otAmount = otManual ? Math.max(0, round2(Number(input.otAmount) || 0)) : autoOtAmount;
-  const leaveDeductionManual = Boolean(input.leaveDeductionManual);
-  const autoLeaveDeduction = round2(unpaidLeaveDays * dailySalary);
-  const leaveDeduction = leaveDeductionManual ? Math.max(0, round2(Number(input.leaveDeduction) || 0)) : autoLeaveDeduction;
-  const effectivePaidDays = round2(presentDays + paidLeaveDays + holidayDays + halfDays * 0.5);
-  const unpaidDayUnits = round2(absentDays + unpaidLeaveDays + halfDays * 0.5);
-  const hasAttendanceActivity = Boolean(input.hasAttendanceSync) || presentDays > 0 || absentDays > 0 || halfDays > 0 || paidLeaveDays > 0 || unpaidLeaveDays > 0 || holidayDays > 0;
-  let earnedPayable = baseSalary;
-  let absentHalfDeduction = 0;
-  if (salaryType === "Daily" && hasAttendanceActivity) {
-    earnedPayable = round2(effectivePaidDays * dailySalary);
-    absentHalfDeduction = 0;
-  } else {
-    absentHalfDeduction = round2((absentDays + halfDays * 0.5) * dailySalary);
-    earnedPayable = Math.max(0, round2(baseSalary - absentHalfDeduction - leaveDeduction - lateDeduction));
-  }
-  const effectiveLeaveDed = salaryType === "Daily" && hasAttendanceActivity && !leaveDeductionManual ? 0 : leaveDeduction;
-  const attendanceDeduction = round2(lateDeduction + effectiveLeaveDed + absentHalfDeduction);
-  const otherAllowances = Math.max(0, round2(Number(input.otherAllowances) || 0));
-  const otherDeductions = Math.max(0, round2(Number(input.otherDeductions) || 0));
-  const bonus = Math.max(0, round2(Number(input.bonus) || 0));
-  const advanceAmount = Math.max(0, round2(Number(input.advanceAmount) || 0));
-  const deductions = Math.max(0, round2(Number(input.deductions) || 0));
-  const manualAdjustment = Number.isFinite(Number(input.manualAdjustment)) ? round2(Number(input.manualAdjustment)) : 0;
-  const paidAmount = Math.max(0, round2(Number(input.paidAmount) || 0));
-  const baseComponent = salaryType === "Daily" && hasAttendanceActivity ? earnedPayable : baseSalary;
-  const netSalary = Math.max(
-    0,
-    round2(
-      baseComponent + otAmount + otherAllowances + bonus + manualAdjustment - lateDeduction - effectiveLeaveDed - absentHalfDeduction - otherDeductions - deductions - advanceAmount
-    )
-  );
-  const remainingSalary = Math.max(0, round2(netSalary - paidAmount));
-  let status = "Pending";
-  if (netSalary <= 0 || paidAmount >= netSalary - 5e-3) {
-    status = "Paid";
-  } else if (paidAmount > 0) {
-    status = "Partially Paid";
-  }
-  return {
-    salaryType,
-    workingDays,
-    standardHours,
-    dailySalary,
-    hourlyRate,
-    lateMinutes,
-    lateDeductionRate,
-    autoLateDeduction,
-    lateDeduction,
-    lateDeductionManual,
-    otHours,
-    otRate,
-    autoOtAmount,
-    otAmount,
-    otManual,
-    paidLeaveDays,
-    unpaidLeaveDays,
-    autoLeaveDeduction,
-    leaveDeduction: effectiveLeaveDed,
-    leaveDeductionManual,
-    absentDays,
-    halfDays,
-    absentHalfDeduction,
-    effectivePaidDays,
-    unpaidDayUnits,
-    attendanceDeduction,
-    earnedPayable: salaryType === "Daily" && hasAttendanceActivity ? earnedPayable : Math.max(0, round2(baseSalary - attendanceDeduction)),
-    otherAllowances,
-    otherDeductions,
-    bonus,
-    advanceAmount,
-    deductions,
-    manualAdjustment,
-    netSalary,
-    paidAmount,
-    remainingSalary,
-    status
-  };
-}
 
 // server/bulkRoutes.ts
 var idsSchema = z2.array(z2.coerce.number().int().positive()).min(1, "Select at least one record.").max(500, "You can process up to 500 records at a time.").transform((arr) => Array.from(new Set(arr)));
@@ -4793,7 +5834,7 @@ function registerBulkRoutes(router) {
       }
     }
   );
-  router.post("/bulk/salaries/edit", requirePermission("salaries.view"), (req, res) => {
+  router.post("/bulk/salaries/edit", requirePermission("salaries.edit"), (req, res) => {
     const parsed = salariesBulkEditSchema.safeParse(req.body);
     if (!parsed.success) {
       zodErr(res, parsed.error);
@@ -4803,11 +5844,20 @@ function registerBulkRoutes(router) {
     try {
       const result = withTransaction((tx) => {
         const ph = ids.map(() => "?").join(",");
-        const rows = tx.prepare(`SELECT id, notes FROM salary_payments WHERE id IN (${ph})`).all(...ids);
+        const rows = tx.prepare(`SELECT id, notes, month_label, COALESCE(is_locked, 0) AS is_locked FROM salary_payments WHERE id IN (${ph})`).all(...ids);
         const updatedIds = [];
+        const skipped = [];
         const foundIds = /* @__PURE__ */ new Set();
         for (const row of rows) {
           foundIds.add(Number(row.id));
+          if (Number(row.is_locked || 0) === 1) {
+            skipped.push({
+              id: row.id,
+              label: `${row.month_label || `#${row.id}`}`,
+              reason: "Locked payroll record cannot be edited. Unlock it first."
+            });
+            continue;
+          }
           const sets = [];
           const params = [];
           if (updates.payment_method !== void 0) {
@@ -4826,7 +5876,11 @@ function registerBulkRoutes(router) {
           tx.prepare(`UPDATE salary_payments SET ${sets.join(", ")} WHERE id = ?`).run(...params);
           updatedIds.push(row.id);
         }
-        const skipped = ids.filter((id) => !foundIds.has(id)).map((id) => ({ id, label: `#${id}`, reason: "Salary record not found" }));
+        for (const id of ids) {
+          if (!foundIds.has(id)) {
+            skipped.push({ id, label: `#${id}`, reason: "Salary record not found" });
+          }
+        }
         if (req.authUser && updatedIds.length > 0) {
           writeAuditLog(
             req.authUser,
@@ -4843,7 +5897,7 @@ function registerBulkRoutes(router) {
       res.status(500).json({ error: "Failed to bulk update salary records." });
     }
   });
-  router.post("/bulk/salaries/delete", requirePermission("salaries.view"), (req, res) => {
+  router.post("/bulk/salaries/delete", requirePermission("salaries.edit"), (req, res) => {
     const parsed = bulkDeleteSchema.safeParse(req.body);
     if (!parsed.success) {
       zodErr(res, parsed.error);
@@ -4856,12 +5910,20 @@ function registerBulkRoutes(router) {
         const skipped = [];
         for (const id of ids) {
           const existing = tx.prepare(
-            `SELECT sp.id, sp.month_label, sp.amount, sp.status, e.full_name
+            `SELECT sp.id, sp.month_label, sp.amount, sp.status, COALESCE(sp.is_locked, 0) AS is_locked, e.full_name
                FROM salary_payments sp JOIN employees e ON e.id = sp.employee_id
                WHERE sp.id = ?`
           ).get(id);
           if (!existing) {
             skipped.push({ id, label: `#${id}`, reason: "Salary record not found" });
+            continue;
+          }
+          if (Number(existing.is_locked || 0) === 1) {
+            skipped.push({
+              id,
+              label: `${existing.full_name} (${existing.month_label})`,
+              reason: "Locked payroll record cannot be deleted. Unlock it first."
+            });
             continue;
           }
           if (Number(existing.amount || 0) > 0 || existing.status === "Paid") {
@@ -5042,6 +6104,3866 @@ function registerBulkRoutes(router) {
   });
 }
 
+// src/lib/employeeLedgerMath.ts
+function round23(n) {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+var ENTRY_ORDER = {
+  Attendance: 1,
+  Overtime: 2,
+  "Late Cut": 3,
+  Bonus: 4,
+  Advance: 5,
+  Deduction: 6,
+  "Salary Paid": 7
+};
+function resolveAttendanceMinutes(rec, policy) {
+  const metrics = calculateDailyAttendanceMetrics({
+    checkIn: String(rec.check_in || ""),
+    checkOut: String(rec.check_out || ""),
+    schedule: policy,
+    currentStatus: String(rec.status || "Present")
+  });
+  const isManual = Number(rec.is_manual_edit || 0) === 1;
+  const storedLate = Math.max(0, Math.round(Number(rec.late_minutes || 0)));
+  const storedOt = Math.max(0, Math.round(Number(rec.overtime_minutes || 0)));
+  const storedWork = Math.max(0, Math.round(Number(rec.work_minutes || 0)));
+  const lateMinutes = isManual ? storedLate : storedLate > 0 && metrics.lateMinutes === 0 ? storedLate : metrics.lateMinutes;
+  const overtimeMinutes = isManual ? storedOt : storedOt > 0 && metrics.overtimeMinutes === 0 ? storedOt : metrics.overtimeMinutes;
+  const workMinutes = metrics.workMinutes > 0 ? metrics.workMinutes : storedWork;
+  return {
+    lateMinutes,
+    overtimeMinutes,
+    workMinutes,
+    earlyDepartureMinutes: metrics.earlyDepartureMinutes
+  };
+}
+function buildEmployeeDailyLedger(params) {
+  const { employee, monthKey, policy } = params;
+  const { from, to } = getMonthDateBounds(monthKey);
+  const baseSalary = Math.max(0, Number(employee.monthly_salary || 0));
+  const rates = computeBaseRates(employee.salary_type || "Monthly", baseSalary, policy);
+  const halfFactor = Math.max(0, Math.min(1, Number(policy.halfDayDeductionFactor ?? 0.5)));
+  const otByDate = /* @__PURE__ */ new Map();
+  const rejectedDates = /* @__PURE__ */ new Set();
+  for (const ot of params.overtimeRecords || []) {
+    const dt = String(ot.ot_date || "").slice(0, 10);
+    if (dt < from || dt > to) continue;
+    if (ot.status === "Rejected") {
+      rejectedDates.add(dt);
+      continue;
+    }
+    const list = otByDate.get(dt) || [];
+    list.push(ot);
+    otByDate.set(dt, list);
+  }
+  const events = [];
+  let presentDays = 0;
+  let halfDays = 0;
+  let absentDays = 0;
+  let paidLeaveDays = 0;
+  let unpaidLeaveDays = 0;
+  let holidayDays = 0;
+  let paidDayUnits = 0;
+  let attendanceEarned = 0;
+  let totalLateMinutes = 0;
+  let lateDays = 0;
+  let totalLateDeduction = 0;
+  let totalOtMinutes = 0;
+  let totalOtAmount = 0;
+  const attDatesProcessed = /* @__PURE__ */ new Set();
+  const sortedAtt = [...params.attendance || []].filter((a) => {
+    const dt = String(a.attendance_date || "").slice(0, 10);
+    return dt >= from && dt <= to;
+  }).sort((a, b) => a.attendance_date.localeCompare(b.attendance_date));
+  for (const rec of sortedAtt) {
+    const dt = String(rec.attendance_date).slice(0, 10);
+    attDatesProcessed.add(dt);
+    const status = String(rec.status || "Present");
+    const leaveType = String(rec.leave_type || "None");
+    const resolved = resolveAttendanceMinutes(rec, policy);
+    let dayUnits = 0;
+    let dayEarned = 0;
+    let statusLabel = status;
+    if (rates.salaryType === "Hourly") {
+      if (status === "Present" || status === "Half Day") {
+        const hrs = round23(resolved.workMinutes / 60);
+        dayEarned = round23(hrs * rates.hourlyRate);
+        dayUnits = status === "Half Day" ? 0.5 : 1;
+        if (status === "Present") presentDays += 1;
+        else halfDays += 1;
+        statusLabel = `${status} (${hrs}h \xD7 ${round23(rates.hourlyRate)})`;
+      } else if (status === "Holiday") {
+        holidayDays += 1;
+        dayUnits = 1;
+        dayEarned = round23(policy.standardHours * rates.hourlyRate);
+      } else if (status === "Leave" && leaveType === "Paid") {
+        paidLeaveDays += 1;
+        dayUnits = 1;
+        dayEarned = round23(policy.standardHours * rates.hourlyRate);
+        statusLabel = "Paid Leave";
+      } else if (status === "Leave") {
+        unpaidLeaveDays += 1;
+        statusLabel = "Unpaid Leave";
+      } else {
+        absentDays += 1;
+      }
+    } else {
+      if (status === "Present") {
+        presentDays += 1;
+        dayUnits = 1;
+        dayEarned = rates.dailySalary;
+      } else if (status === "Half Day") {
+        halfDays += 1;
+        dayUnits = round23(1 - halfFactor);
+        dayEarned = round23(rates.dailySalary * dayUnits);
+      } else if (status === "Holiday") {
+        holidayDays += 1;
+        dayUnits = 1;
+        dayEarned = rates.dailySalary;
+      } else if (status === "Leave" && leaveType === "Paid") {
+        paidLeaveDays += 1;
+        dayUnits = policy.paidLeaveDeductsSalary ? 0 : 1;
+        dayEarned = policy.paidLeaveDeductsSalary ? 0 : rates.dailySalary;
+        statusLabel = "Paid Leave";
+      } else if (status === "Leave") {
+        unpaidLeaveDays += 1;
+        dayUnits = policy.unpaidLeaveDeductsDaily ? 0 : 1;
+        dayEarned = policy.unpaidLeaveDeductsDaily ? 0 : rates.dailySalary;
+        statusLabel = "Unpaid Leave";
+      } else {
+        absentDays += 1;
+        dayUnits = 0;
+        dayEarned = 0;
+      }
+    }
+    paidDayUnits = round23(paidDayUnits + dayUnits);
+    attendanceEarned = round23(attendanceEarned + dayEarned);
+    const timeNote = rec.check_in || rec.check_out ? `${rec.check_in || "\u2014"} to ${rec.check_out || "\u2014"}` : "";
+    const detailsParts = [statusLabel, timeNote, rec.notes || ""].filter(Boolean);
+    events.push({
+      id: `att-${rec.id ?? dt}`,
+      source_id: rec.id,
+      date: dt,
+      entry_type: "Attendance",
+      title: `Daily Duty \u2014 ${statusLabel}`,
+      details: detailsParts.join(" \xB7 "),
+      plus: dayEarned,
+      minus: 0,
+      editable: true,
+      meta: {
+        kind: "attendance",
+        status,
+        leave_type: leaveType,
+        check_in: rec.check_in || "",
+        check_out: rec.check_out || "",
+        late_minutes: resolved.lateMinutes,
+        overtime_minutes: resolved.overtimeMinutes,
+        work_minutes: resolved.workMinutes,
+        notes: rec.notes || ""
+      }
+    });
+    if (resolved.lateMinutes > 0) {
+      lateDays += 1;
+      totalLateMinutes += resolved.lateMinutes;
+      if (policy.lateDeductionEnabled && policy.lateDeductionMode !== "none") {
+        if (policy.lateDeductionMode === "repeated_late") {
+          const threshold = Math.max(1, Math.round(policy.repeatedLateCount || 3));
+          const triggered = lateDays % threshold === 0;
+          const cut = triggered ? round23(policy.repeatedLatePenaltyDays * rates.dailySalary) : 0;
+          if (cut > 0) totalLateDeduction = round23(totalLateDeduction + cut);
+          events.push({
+            id: `late-${rec.id ?? dt}`,
+            source_id: rec.id,
+            date: dt,
+            entry_type: "Late Cut",
+            title: `Late ${resolved.lateMinutes} min${triggered ? ` (${threshold}th late penalty)` : ""}`,
+            details: triggered ? `${policy.repeatedLatePenaltyDays} day penalty @ ${round23(rates.dailySalary)}/day` : `Late #${lateDays} (penalty every ${threshold} late days)`,
+            plus: 0,
+            minus: cut,
+            editable: false,
+            meta: { kind: "late", late_minutes: resolved.lateMinutes }
+          });
+        } else {
+          const lateCalc = computeLateDeductionByPolicy({
+            lateMinutes: resolved.lateMinutes,
+            lateDays: 1,
+            dailySalary: rates.dailySalary,
+            hourlyRate: rates.hourlyRate,
+            policy
+          });
+          if (lateCalc.deduction > 0) {
+            totalLateDeduction = round23(totalLateDeduction + lateCalc.deduction);
+            const rateLabel = lateCalc.mode === "per_hour" ? `${round23(lateCalc.effectiveRatePerHour)}/hr` : `${round23(lateCalc.effectiveRatePerMinute)}/min`;
+            events.push({
+              id: `late-${rec.id ?? dt}`,
+              source_id: rec.id,
+              date: dt,
+              entry_type: "Late Cut",
+              title: `Late Deduction (${resolved.lateMinutes} min)`,
+              details: `Auto cut: ${resolved.lateMinutes}m \xD7 ${rateLabel}`,
+              plus: 0,
+              minus: lateCalc.deduction,
+              editable: false,
+              meta: { kind: "late", late_minutes: resolved.lateMinutes }
+            });
+          }
+        }
+      }
+    }
+    const explicitOts = otByDate.get(dt) || [];
+    if (explicitOts.length > 0 && policy.overtimeEnabled) {
+      for (const ot of explicitOts) {
+        const hrs = Math.max(0, round23(Number(ot.ot_hours || 0)));
+        const mins = Math.round(hrs * 60);
+        const isHoliday = ot.day_type === "Holiday";
+        const rate = Number(ot.ot_rate || 0) > 0 ? round23(Number(ot.ot_rate)) : isHoliday ? rates.holidayOtRate : rates.normalOtRate;
+        const amt = Number(ot.ot_amount || 0) > 0 ? round23(Number(ot.ot_amount)) : round23(hrs * rate);
+        if (amt > 0 || hrs > 0) {
+          totalOtMinutes += mins;
+          totalOtAmount = round23(totalOtAmount + amt);
+          events.push({
+            id: `ot-${ot.id}`,
+            source_id: ot.id,
+            date: dt,
+            entry_type: "Overtime",
+            title: `Overtime (${hrs} hr${isHoliday ? " \xB7 Holiday" : ""})`,
+            details: `${hrs}h \xD7 ${round23(rate)}/hr${ot.notes ? ` \xB7 ${ot.notes}` : ""}`,
+            plus: amt,
+            minus: 0,
+            editable: false,
+            meta: { kind: "overtime", status: ot.status, ot_hours: hrs, ot_rate: rate }
+          });
+        }
+      }
+    } else if (resolved.overtimeMinutes > 0 && policy.overtimeEnabled && !rejectedDates.has(dt)) {
+      const hrs = round23(resolved.overtimeMinutes / 60);
+      const isHoliday = status === "Holiday" || isWeeklyHoliday(dt, policy.weeklyHolidays);
+      const otRate = isHoliday ? rates.holidayOtRate : rates.normalOtRate;
+      const otAmt = round23(hrs * otRate);
+      if (otAmt > 0) {
+        totalOtMinutes += resolved.overtimeMinutes;
+        totalOtAmount = round23(totalOtAmount + otAmt);
+        events.push({
+          id: `att-ot-${rec.id ?? dt}`,
+          source_id: rec.id,
+          date: dt,
+          entry_type: "Overtime",
+          title: `Overtime (${hrs} hr \xB7 ${resolved.overtimeMinutes} min)`,
+          details: `Auto added: ${hrs}h \xD7 ${round23(otRate)}/hr${isHoliday ? " (Holiday rate)" : ""}`,
+          plus: otAmt,
+          minus: 0,
+          editable: false,
+          meta: { kind: "attendance_overtime", overtime_minutes: resolved.overtimeMinutes, ot_rate: otRate }
+        });
+      }
+    }
+  }
+  for (const [dt, list] of otByDate.entries()) {
+    if (attDatesProcessed.has(dt) || !policy.overtimeEnabled) continue;
+    for (const ot of list) {
+      const hrs = Math.max(0, round23(Number(ot.ot_hours || 0)));
+      const mins = Math.round(hrs * 60);
+      const isHoliday = ot.day_type === "Holiday";
+      const rate = Number(ot.ot_rate || 0) > 0 ? round23(Number(ot.ot_rate)) : isHoliday ? rates.holidayOtRate : rates.normalOtRate;
+      const amt = Number(ot.ot_amount || 0) > 0 ? round23(Number(ot.ot_amount)) : round23(hrs * rate);
+      if (amt > 0 || hrs > 0) {
+        totalOtMinutes += mins;
+        totalOtAmount = round23(totalOtAmount + amt);
+        events.push({
+          id: `ot-${ot.id}`,
+          source_id: ot.id,
+          date: dt,
+          entry_type: "Overtime",
+          title: `Overtime (${hrs} hr${isHoliday ? " \xB7 Holiday" : ""})`,
+          details: `${hrs}h \xD7 ${round23(rate)}/hr${ot.notes ? ` \xB7 ${ot.notes}` : ""}`,
+          plus: amt,
+          minus: 0,
+          editable: false,
+          meta: { kind: "overtime", status: ot.status, ot_hours: hrs, ot_rate: rate }
+        });
+      }
+    }
+  }
+  let bonusTotal = 0;
+  let advancesTotal = 0;
+  let deductionsTotal = 0;
+  for (const adv of params.advances || []) {
+    if (adv.status === "Cancelled") continue;
+    const advDate = String(adv.advance_date || "").slice(0, 10);
+    const advMonth = adv.month_key && /^\d{4}-\d{2}$/.test(adv.month_key) ? adv.month_key : advDate.slice(0, 7);
+    if (advMonth !== monthKey) continue;
+    const amt = Math.max(0, round23(Number(adv.amount || 0)));
+    if (amt <= 0) continue;
+    const kind = adv.entry_type === "Bonus" ? "Bonus" : adv.entry_type === "Deduction" ? "Deduction" : "Advance";
+    if (kind === "Bonus") {
+      bonusTotal = round23(bonusTotal + amt);
+      events.push({
+        id: `adv-${adv.id}`,
+        source_id: adv.id,
+        date: advDate,
+        entry_type: "Bonus",
+        title: "Bonus / Extra Addition",
+        details: [adv.reason || "Bonus added", adv.payment_method || ""].filter(Boolean).join(" \xB7 "),
+        plus: amt,
+        minus: 0,
+        editable: !adv.deducted_in_salary_id,
+        meta: {
+          kind: "advance_entry",
+          entry_type: "Bonus",
+          amount: amt,
+          payment_method: adv.payment_method || "Cash",
+          reason: adv.reason || "",
+          status: adv.status,
+          advance_date: advDate
+        }
+      });
+    } else if (kind === "Deduction") {
+      deductionsTotal = round23(deductionsTotal + amt);
+      events.push({
+        id: `adv-${adv.id}`,
+        source_id: adv.id,
+        date: advDate,
+        entry_type: "Deduction",
+        title: "Deduction / Katoti",
+        details: [adv.reason || "Deduction", adv.payment_method || ""].filter(Boolean).join(" \xB7 "),
+        plus: 0,
+        minus: amt,
+        editable: !adv.deducted_in_salary_id,
+        meta: {
+          kind: "advance_entry",
+          entry_type: "Deduction",
+          amount: amt,
+          payment_method: adv.payment_method || "Cash",
+          reason: adv.reason || "",
+          status: adv.status,
+          advance_date: advDate
+        }
+      });
+    } else {
+      advancesTotal = round23(advancesTotal + amt);
+      events.push({
+        id: `adv-${adv.id}`,
+        source_id: adv.id,
+        date: advDate,
+        entry_type: "Advance",
+        title: "Cash Advance (Peshgi)",
+        details: [adv.reason || "Salary advance taken", adv.payment_method || "Cash"].filter(Boolean).join(" \xB7 "),
+        plus: 0,
+        minus: amt,
+        editable: !adv.deducted_in_salary_id,
+        meta: {
+          kind: "advance_entry",
+          entry_type: "Advance",
+          amount: amt,
+          payment_method: adv.payment_method || "Cash",
+          reason: adv.reason || "",
+          status: adv.status,
+          advance_date: advDate
+        }
+      });
+    }
+  }
+  let salaryPaidTotal = 0;
+  for (const sal of params.salaryPayments || []) {
+    const salMonth = sal.month_key && /^\d{4}-\d{2}$/.test(sal.month_key) ? sal.month_key : String(sal.payment_date || "").slice(0, 7);
+    if (salMonth !== monthKey) continue;
+    const paid = Math.max(0, round23(Number(sal.amount || 0)));
+    if (paid <= 0) continue;
+    salaryPaidTotal = round23(salaryPaidTotal + paid);
+    events.push({
+      id: `sal-${sal.id}`,
+      source_id: sal.id,
+      date: String(sal.payment_date || `${monthKey}-01`).slice(0, 10),
+      entry_type: "Salary Paid",
+      title: `Salary Payment (${sal.month_label || monthKeyToLabel(monthKey)})`,
+      details: [sal.payment_method || "Cash", sal.notes || ""].filter(Boolean).join(" \xB7 "),
+      plus: 0,
+      minus: paid,
+      editable: false,
+      meta: { kind: "salary_payment", salary_id: sal.id, status: sal.status }
+    });
+  }
+  events.sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    const oa = ENTRY_ORDER[a.entry_type] ?? 99;
+    const ob = ENTRY_ORDER[b.entry_type] ?? 99;
+    if (oa !== ob) return oa - ob;
+    return a.id.localeCompare(b.id);
+  });
+  let running = 0;
+  let totalPlus = 0;
+  let totalMinus = 0;
+  const entries = events.map((ev) => {
+    totalPlus = round23(totalPlus + ev.plus);
+    totalMinus = round23(totalMinus + ev.minus);
+    running = round23(running + ev.plus - ev.minus);
+    return {
+      ...ev,
+      balance: running
+    };
+  });
+  const netEarned = round23(attendanceEarned + totalOtAmount + bonusTotal - totalLateDeduction - deductionsTotal);
+  const netPayable = round23(totalPlus - totalMinus);
+  return {
+    summary: {
+      month: monthKey,
+      month_label: monthKeyToLabel(monthKey),
+      salary_type: rates.salaryType,
+      base_salary: round23(baseSalary),
+      working_days: policy.workingDays,
+      standard_hours: policy.standardHours,
+      daily_rate: rates.dailySalary,
+      hourly_rate: rates.hourlyRate,
+      per_minute_rate: rates.perMinuteRate,
+      normal_ot_rate: rates.normalOtRate,
+      holiday_ot_rate: rates.holidayOtRate,
+      present_days: presentDays,
+      half_days: halfDays,
+      absent_days: absentDays,
+      paid_leave_days: paidLeaveDays,
+      unpaid_leave_days: unpaidLeaveDays,
+      holiday_days: holidayDays,
+      paid_day_units: paidDayUnits,
+      attendance_earned: attendanceEarned,
+      overtime_minutes: totalOtMinutes,
+      overtime_hours: round23(totalOtMinutes / 60),
+      overtime_amount: totalOtAmount,
+      late_days: lateDays,
+      late_minutes: totalLateMinutes,
+      late_deduction: totalLateDeduction,
+      bonus_total: bonusTotal,
+      advances_total: advancesTotal,
+      deductions_total: deductionsTotal,
+      salary_paid_total: salaryPaidTotal,
+      total_plus: totalPlus,
+      total_minus: totalMinus,
+      net_earned: netEarned,
+      net_payable: netPayable
+    },
+    entries
+  };
+}
+
+// server/employeeProfileRoutes.ts
+import path2 from "node:path";
+var PHOTO_ALLOWED_MIMES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
+var DOC_ALLOWED_MIMES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+var MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+var MAX_DOC_BYTES = 10 * 1024 * 1024;
+var ALLOWED_EMPLOYMENT_STATUSES = [
+  "Active",
+  "Inactive",
+  "On Leave",
+  "Resigned",
+  "Terminated"
+];
+function statusToIsActive(status, fallback = 1) {
+  if (!status) return fallback ? 1 : 0;
+  if (status === "Active" || status === "On Leave") return 1;
+  if (status === "Inactive" || status === "Resigned" || status === "Terminated") return 0;
+  return fallback ? 1 : 0;
+}
+function normalizeEmploymentStatus(status, isActive) {
+  const s = String(status || "").trim();
+  if (ALLOWED_EMPLOYMENT_STATUSES.includes(s)) return s;
+  return Number(isActive) === 0 ? "Inactive" : "Active";
+}
+function sanitizeDisplayFileName(raw, fallback = "document") {
+  const base = path2.basename(String(raw || fallback).trim());
+  const cleaned = base.replace(/[\r\n\t"';\\/:*?<>|]/g, "_").replace(/\s+/g, " ").trim();
+  return (cleaned || fallback).slice(0, 180);
+}
+function detectMagicMime(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
+    return "image/jpeg";
+  }
+  if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 && bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10) {
+    return "image/png";
+  }
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  if (bytes.length >= 5 && bytes.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return "application/pdf";
+  }
+  return null;
+}
+function parseAndVerifyDataUrl(dataUrl, allowedMimes, maxBytes) {
+  const raw = String(dataUrl || "").trim();
+  const match = /^data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(raw);
+  if (!match) {
+    return { ok: false, error: "Invalid file encoding. Please upload a valid file." };
+  }
+  let declaredMime = match[1].toLowerCase();
+  if (declaredMime === "image/jpg") declaredMime = "image/jpeg";
+  if (!allowedMimes.has(declaredMime)) {
+    return {
+      ok: false,
+      error: allowedMimes.has("application/pdf") ? "Only JPG, JPEG, PNG, WEBP, and PDF files are allowed." : "Only JPG, JPEG, PNG, and WEBP images are allowed."
+    };
+  }
+  const base64Body = match[2].replace(/\s+/g, "");
+  if (!base64Body) {
+    return { ok: false, error: "Uploaded file is empty." };
+  }
+  const approxBytes = Math.floor(base64Body.length * 3 / 4);
+  if (approxBytes > maxBytes + 1024) {
+    const mb = Math.round(maxBytes / (1024 * 1024));
+    return { ok: false, error: `File exceeds the maximum allowed size of ${mb} MB.` };
+  }
+  const buffer = Buffer.from(base64Body, "base64");
+  if (buffer.length === 0) {
+    return { ok: false, error: "Uploaded file is empty or corrupted." };
+  }
+  if (buffer.length > maxBytes) {
+    const mb = Math.round(maxBytes / (1024 * 1024));
+    return { ok: false, error: `File exceeds the maximum allowed size of ${mb} MB.` };
+  }
+  const detectedMime = detectMagicMime(buffer);
+  if (!detectedMime || !allowedMimes.has(detectedMime)) {
+    return { ok: false, error: "File content does not match an allowed image or PDF format." };
+  }
+  return { ok: true, mime: detectedMime, buffer, size: buffer.length };
+}
+function blobToDataUrl(blob, mime) {
+  const cleanMime = String(mime || "").toLowerCase();
+  if (!blob || !PHOTO_ALLOWED_MIMES.has(cleanMime)) return "";
+  if (Buffer.isBuffer(blob)) {
+    return blob.length > 0 ? `data:${cleanMime};base64,${blob.toString("base64")}` : "";
+  }
+  if (blob instanceof Uint8Array) {
+    return blob.byteLength > 0 ? `data:${cleanMime};base64,${Buffer.from(blob).toString("base64")}` : "";
+  }
+  return "";
+}
+function canManageEmployees(user) {
+  if (!user) return false;
+  return user.role_name === "Administrator" || user.permissions.includes("employees.manage");
+}
+function canViewSalaryForUser(user, linkedUserId) {
+  if (!user) return false;
+  if (user.role_name === "Administrator") return true;
+  if (user.permissions.includes("employees.manage") || user.permissions.includes("salaries.view")) return true;
+  return Number(linkedUserId || 0) === Number(user.id || -1);
+}
+function canViewPiiForUser(user, linkedUserId) {
+  if (!user) return false;
+  if (canManageEmployees(user)) return true;
+  return Number(linkedUserId || 0) === Number(user.id || -1);
+}
+function sanitizeEmployeeRow(raw, user, documentsCount) {
+  const copy = { ...raw };
+  const photoDataUrl = blobToDataUrl(copy.photo_blob, copy.photo_mime);
+  delete copy.photo_blob;
+  copy.photo_data_url = photoDataUrl;
+  copy.has_photo = Boolean(photoDataUrl);
+  copy.employment_status = normalizeEmploymentStatus(copy.employment_status, copy.is_active);
+  if (documentsCount !== void 0) {
+    copy.documents_count = documentsCount;
+  }
+  const allowSalary = canViewSalaryForUser(user, copy.linked_user_id);
+  const allowPii = canViewPiiForUser(user, copy.linked_user_id);
+  if (!allowSalary) {
+    copy.monthly_salary = 0;
+    copy.salary_restricted = true;
+  } else {
+    copy.salary_restricted = false;
+  }
+  if (!allowPii) {
+    copy.father_name = "";
+    copy.email = "";
+    copy.cnic = "";
+    copy.date_of_birth = "";
+    copy.address = "";
+    copy.emergency_contact = "";
+    copy.pii_restricted = true;
+  } else {
+    copy.pii_restricted = false;
+  }
+  return copy;
+}
+var TRACKED_PROFILE_FIELDS = [
+  ["employee_code", "Employee ID"],
+  ["full_name", "Full Name"],
+  ["father_name", "Father's Name"],
+  ["phone", "Phone Number"],
+  ["email", "Email Address"],
+  ["cnic", "CNIC Number"],
+  ["date_of_birth", "Date of Birth"],
+  ["address", "Home Address"],
+  ["joining_date", "Joining Date"],
+  ["designation", "Designation"],
+  ["department", "Department"],
+  ["monthly_salary", "Basic Salary"],
+  ["salary_type", "Salary Type"],
+  ["employment_status", "Employment Status"],
+  ["emergency_contact", "Emergency Contact"],
+  ["notes", "Notes"]
+];
+function diffProfileFields(prev, next) {
+  const diffs = [];
+  for (const [key, label] of TRACKED_PROFILE_FIELDS) {
+    const oldVal = prev[key] === null || prev[key] === void 0 ? "" : String(prev[key]);
+    const newVal = next[key] === null || next[key] === void 0 ? "" : String(next[key]);
+    if (key === "monthly_salary") {
+      if (Math.abs((Number(prev[key]) || 0) - (Number(next[key]) || 0)) > 1e-3) {
+        diffs.push({ field: key, label, old_value: oldVal || "0", new_value: newVal || "0" });
+      }
+      continue;
+    }
+    if (oldVal.trim() !== newVal.trim()) {
+      diffs.push({ field: key, label, old_value: oldVal || "\u2014", new_value: newVal || "\u2014" });
+    }
+  }
+  return diffs;
+}
+function writeEmployeeProfileLog(employeeId, action, changes, reason, editedBy) {
+  getDb().prepare(
+    `INSERT INTO employee_profile_logs (employee_id, action, changes_json, reason, edited_by)
+       VALUES (?, ?, ?, ?, ?)`
+  ).run(employeeId, action, JSON.stringify(changes), reason || "", editedBy || "system");
+}
+function parseId(raw) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+function canViewEmployeeProfile(req, emp) {
+  const u = req.authUser;
+  if (!u) return false;
+  if (u.role_name === "Administrator" || u.permissions.includes("employees.manage") || u.permissions.includes("attendance.manage") || u.permissions.includes("salaries.view") || u.permissions.includes("leaves.manage") || u.permissions.includes("overtime.manage")) {
+    return true;
+  }
+  return Number(emp.linked_user_id || 0) === Number(u.id || -1);
+}
+function registerEmployeeProfileRoutes(router) {
+  router.get("/employees/:id/profile", (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    if (!canViewEmployeeProfile(req, emp)) {
+      res.status(403).json({ error: "You do not have permission to view this employee profile." });
+      return;
+    }
+    const allowDocs = canViewPiiForUser(req.authUser, emp.linked_user_id);
+    const docsCount = allowDocs ? Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM employee_documents WHERE employee_id = ?`).get(id)?.c ?? 0
+    ) : 0;
+    res.json({
+      employee: sanitizeEmployeeRow(emp, req.authUser, docsCount),
+      can_view_documents: allowDocs
+    });
+  });
+  router.put("/employees/:id/profile", requirePermission("employees.manage"), (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const parsed = employeeProfileUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid employee profile details.",
+        issues: parsed.error.issues
+      });
+      return;
+    }
+    const db = getDb();
+    const existing = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    if (!existing) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const data = parsed.data;
+    const nextCode = data.employee_code ? data.employee_code.trim() : String(existing.employee_code || "");
+    if (nextCode.toLowerCase() !== String(existing.employee_code || "").toLowerCase()) {
+      const codeDup = db.prepare(`SELECT id FROM employees WHERE id != ? AND lower(trim(employee_code)) = lower(trim(?)) LIMIT 1`).get(id, nextCode);
+      if (codeDup) {
+        res.status(409).json({ error: `Employee ID "${nextCode}" is already assigned to another employee.` });
+        return;
+      }
+    }
+    const cleanPhone = data.phone.trim();
+    if (cleanPhone) {
+      const dup = db.prepare(
+        `SELECT employee_code FROM employees
+           WHERE id != ? AND lower(trim(full_name)) = lower(trim(?)) AND trim(phone) = ? LIMIT 1`
+      ).get(id, data.full_name, cleanPhone);
+      if (dup) {
+        res.status(409).json({
+          error: `Another employee with the same name and phone already exists (${String(dup.employee_code || "")}).`
+        });
+        return;
+      }
+    }
+    const nextStatus = data.employment_status;
+    const nextIsActive = statusToIsActive(nextStatus, Number(existing.is_active ?? 1));
+    const nextSalaryType = data.salary_type ?? String(existing.salary_type || "Monthly");
+    const prevComparable = {
+      ...existing,
+      employment_status: normalizeEmploymentStatus(existing.employment_status, existing.is_active)
+    };
+    const nextComparable = {
+      employee_code: nextCode,
+      full_name: data.full_name,
+      father_name: data.father_name,
+      phone: data.phone,
+      email: data.email,
+      cnic: data.cnic,
+      date_of_birth: data.date_of_birth,
+      address: data.address,
+      joining_date: data.joining_date,
+      designation: data.designation,
+      department: data.department,
+      monthly_salary: data.monthly_salary,
+      salary_type: nextSalaryType,
+      employment_status: nextStatus,
+      emergency_contact: data.emergency_contact,
+      notes: data.notes
+    };
+    db.prepare(
+      `UPDATE employees
+       SET employee_code = ?,
+           full_name = ?,
+           father_name = ?,
+           phone = ?,
+           email = ?,
+           cnic = ?,
+           date_of_birth = ?,
+           address = ?,
+           joining_date = ?,
+           designation = ?,
+           department = ?,
+           monthly_salary = ?,
+           salary_type = ?,
+           employment_status = ?,
+           is_active = ?,
+           emergency_contact = ?,
+           notes = ?
+       WHERE id = ?`
+    ).run(
+      nextCode,
+      data.full_name,
+      data.father_name,
+      data.phone,
+      data.email,
+      data.cnic,
+      data.date_of_birth,
+      data.address,
+      data.joining_date,
+      data.designation,
+      data.department,
+      data.monthly_salary,
+      nextSalaryType,
+      nextStatus,
+      nextIsActive,
+      data.emergency_contact,
+      data.notes,
+      id
+    );
+    const diffs = diffProfileFields(prevComparable, nextComparable);
+    const adminName = req.authUser?.username || "system";
+    if (diffs.length > 0) {
+      writeEmployeeProfileLog(id, "PROFILE_UPDATE", diffs, data.edit_reason || "Profile updated", adminName);
+      if (req.authUser) {
+        const changedLabels = diffs.map((d) => d.label).join(", ");
+        writeAuditLog(
+          req.authUser,
+          "UPDATE",
+          "Employee",
+          nextCode,
+          `Updated profile for ${data.full_name} (${changedLabels})`
+        );
+      }
+    }
+    const updated = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    const docsCount = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM employee_documents WHERE employee_id = ?`).get(id)?.c ?? 0
+    );
+    res.json({ employee: sanitizeEmployeeRow(updated, req.authUser, docsCount), changes: diffs });
+  });
+  router.post("/employees/:id/photo", requirePermission("employees.manage"), (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const parsed = employeePhotoUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid photo upload." });
+      return;
+    }
+    const verified = parseAndVerifyDataUrl(parsed.data.data_url, PHOTO_ALLOWED_MIMES, MAX_PHOTO_BYTES);
+    if (!verified.ok) {
+      res.status(400).json({ error: verified.error });
+      return;
+    }
+    const db = getDb();
+    const existing = db.prepare(`SELECT id, employee_code, full_name, photo_mime FROM employees WHERE id = ?`).get(id);
+    if (!existing) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const hadPhoto = Boolean(existing.photo_mime);
+    db.prepare(
+      `UPDATE employees
+       SET photo_blob = ?, photo_mime = ?, photo_updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(verified.buffer, verified.mime, id);
+    const adminName = req.authUser?.username || "system";
+    writeEmployeeProfileLog(
+      id,
+      hadPhoto ? "PHOTO_REPLACE" : "PHOTO_UPLOAD",
+      [{ field: "photo", label: "Profile Picture", old_value: hadPhoto ? "Previous photo" : "None", new_value: `Uploaded (${verified.mime}, ${Math.round(verified.size / 1024)} KB)` }],
+      parsed.data.reason || (hadPhoto ? "Profile picture changed" : "Profile picture uploaded"),
+      adminName
+    );
+    if (req.authUser) {
+      writeAuditLog(
+        req.authUser,
+        "UPDATE",
+        "Employee",
+        existing.employee_code,
+        `${hadPhoto ? "Replaced" : "Uploaded"} profile picture for ${existing.full_name}`
+      );
+    }
+    const updated = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    res.json({ employee: sanitizeEmployeeRow(updated, req.authUser) });
+  });
+  router.delete("/employees/:id/photo", requirePermission("employees.manage"), (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const db = getDb();
+    const existing = db.prepare(`SELECT id, employee_code, full_name, photo_mime FROM employees WHERE id = ?`).get(id);
+    if (!existing) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    db.prepare(`UPDATE employees SET photo_blob = NULL, photo_mime = '', photo_updated_at = datetime('now') WHERE id = ?`).run(id);
+    const adminName = req.authUser?.username || "system";
+    writeEmployeeProfileLog(
+      id,
+      "PHOTO_REMOVE",
+      [{ field: "photo", label: "Profile Picture", old_value: existing.photo_mime || "Photo", new_value: "Removed" }],
+      "Profile picture removed",
+      adminName
+    );
+    if (req.authUser) {
+      writeAuditLog(req.authUser, "UPDATE", "Employee", existing.employee_code, `Removed profile picture for ${existing.full_name}`);
+    }
+    const updated = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    res.json({ employee: sanitizeEmployeeRow(updated, req.authUser) });
+  });
+  router.get("/employees/:id/photo", (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const db = getDb();
+    const row = db.prepare(`SELECT id, linked_user_id, photo_blob, photo_mime FROM employees WHERE id = ?`).get(id);
+    if (!row) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    if (!canViewEmployeeProfile(req, row)) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    const mime = String(row.photo_mime || "").toLowerCase();
+    if (!row.photo_blob || !PHOTO_ALLOWED_MIMES.has(mime)) {
+      res.status(404).json({ error: "No profile picture uploaded" });
+      return;
+    }
+    const buf = Buffer.isBuffer(row.photo_blob) ? row.photo_blob : Buffer.from(row.photo_blob);
+    res.setHeader("Content-Type", mime);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.send(buf);
+  });
+  router.get("/employees/:id/documents", (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, linked_user_id FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    if (!canViewPiiForUser(req.authUser, emp.linked_user_id)) {
+      res.status(403).json({ error: "You do not have permission to access employee documents." });
+      return;
+    }
+    const docs = db.prepare(
+      `SELECT id, employee_id, doc_type, title, file_name, mime_type, file_size, notes, uploaded_by, created_at, updated_at
+         FROM employee_documents
+         WHERE employee_id = ?
+         ORDER BY created_at DESC, id DESC`
+    ).all(id);
+    res.json({ documents: docs });
+  });
+  router.post("/employees/:id/documents", requirePermission("employees.manage"), (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const parsed = employeeDocumentUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid document details." });
+      return;
+    }
+    const verified = parseAndVerifyDataUrl(parsed.data.data_url, DOC_ALLOWED_MIMES, MAX_DOC_BYTES);
+    if (!verified.ok) {
+      res.status(400).json({ error: verified.error });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, employee_code, full_name FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const safeFileName = sanitizeDisplayFileName(parsed.data.file_name, `${parsed.data.doc_type.toLowerCase().replace(/\s+/g, "_")}`);
+    const adminName = req.authUser?.username || "system";
+    const info = db.prepare(
+      `INSERT INTO employee_documents (employee_id, doc_type, title, file_name, mime_type, file_size, file_blob, notes, uploaded_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      parsed.data.doc_type,
+      parsed.data.title,
+      safeFileName,
+      verified.mime,
+      verified.size,
+      verified.buffer,
+      parsed.data.notes || "",
+      adminName
+    );
+    const docId = Number(info.lastInsertRowid);
+    writeEmployeeProfileLog(
+      id,
+      "DOCUMENT_UPLOAD",
+      [{ field: "document", label: parsed.data.doc_type, old_value: "\u2014", new_value: `${parsed.data.title} (${safeFileName})` }],
+      parsed.data.notes || "Document uploaded",
+      adminName
+    );
+    if (req.authUser) {
+      writeAuditLog(
+        req.authUser,
+        "CREATE",
+        "EmployeeDocument",
+        `${emp.employee_code}-DOC-${docId}`,
+        `Uploaded ${parsed.data.doc_type} "${parsed.data.title}" for ${emp.full_name}`
+      );
+    }
+    const created = db.prepare(
+      `SELECT id, employee_id, doc_type, title, file_name, mime_type, file_size, notes, uploaded_by, created_at, updated_at
+         FROM employee_documents WHERE id = ?`
+    ).get(docId);
+    res.status(201).json({ document: created });
+  });
+  router.put("/employees/:id/documents/:docId", requirePermission("employees.manage"), (req, res) => {
+    const id = parseId(req.params.id);
+    const docId = parseId(req.params.docId);
+    if (!id || !docId) {
+      res.status(400).json({ error: "Invalid ID" });
+      return;
+    }
+    const parsed = employeeDocumentUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid document update." });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, employee_code, full_name FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const existing = db.prepare(
+      `SELECT id, employee_id, doc_type, title, file_name, mime_type, file_size, notes
+         FROM employee_documents WHERE id = ? AND employee_id = ?`
+    ).get(docId, id);
+    if (!existing) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    const nextType = parsed.data.doc_type ?? existing.doc_type;
+    const nextTitle = parsed.data.title ?? existing.title;
+    const nextNotes = parsed.data.notes !== void 0 ? parsed.data.notes : existing.notes;
+    const adminName = req.authUser?.username || "system";
+    if (parsed.data.data_url) {
+      const verified = parseAndVerifyDataUrl(parsed.data.data_url, DOC_ALLOWED_MIMES, MAX_DOC_BYTES);
+      if (!verified.ok) {
+        res.status(400).json({ error: verified.error });
+        return;
+      }
+      const nextFileName = sanitizeDisplayFileName(parsed.data.file_name || existing.file_name, "document");
+      db.prepare(
+        `UPDATE employee_documents
+         SET doc_type = ?, title = ?, file_name = ?, mime_type = ?, file_size = ?, file_blob = ?, notes = ?, uploaded_by = ?, updated_at = datetime('now')
+         WHERE id = ? AND employee_id = ?`
+      ).run(nextType, nextTitle, nextFileName, verified.mime, verified.size, verified.buffer, nextNotes, adminName, docId, id);
+      writeEmployeeProfileLog(
+        id,
+        "DOCUMENT_REPLACE",
+        [{ field: "document", label: nextType, old_value: `${existing.title} (${existing.file_name})`, new_value: `${nextTitle} (${nextFileName})` }],
+        nextNotes || "Document replaced",
+        adminName
+      );
+    } else {
+      db.prepare(
+        `UPDATE employee_documents
+         SET doc_type = ?, title = ?, notes = ?, updated_at = datetime('now')
+         WHERE id = ? AND employee_id = ?`
+      ).run(nextType, nextTitle, nextNotes, docId, id);
+      writeEmployeeProfileLog(
+        id,
+        "DOCUMENT_UPDATE",
+        [{ field: "document", label: nextType, old_value: existing.title, new_value: nextTitle }],
+        nextNotes || "Document details updated",
+        adminName
+      );
+    }
+    if (req.authUser) {
+      writeAuditLog(
+        req.authUser,
+        "UPDATE",
+        "EmployeeDocument",
+        `${emp.employee_code}-DOC-${docId}`,
+        `Updated ${nextType} "${nextTitle}" for ${emp.full_name}`
+      );
+    }
+    const updated = db.prepare(
+      `SELECT id, employee_id, doc_type, title, file_name, mime_type, file_size, notes, uploaded_by, created_at, updated_at
+         FROM employee_documents WHERE id = ?`
+    ).get(docId);
+    res.json({ document: updated });
+  });
+  router.get("/employees/:id/documents/:docId/file", (req, res) => {
+    const id = parseId(req.params.id);
+    const docId = parseId(req.params.docId);
+    if (!id || !docId) {
+      res.status(400).json({ error: "Invalid ID" });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, linked_user_id FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    if (!canViewPiiForUser(req.authUser, emp.linked_user_id)) {
+      res.status(403).json({ error: "You do not have permission to access this document." });
+      return;
+    }
+    const doc = db.prepare(`SELECT file_name, mime_type, file_blob FROM employee_documents WHERE id = ? AND employee_id = ?`).get(docId, id);
+    if (!doc || !doc.file_blob) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    const mime = String(doc.mime_type || "").toLowerCase();
+    const safeMime = DOC_ALLOWED_MIMES.has(mime) ? mime : "application/octet-stream";
+    const isDownload = req.query.download === "1" || req.query.download === "true";
+    const safeName = sanitizeDisplayFileName(doc.file_name, "document");
+    const buf = Buffer.isBuffer(doc.file_blob) ? doc.file_blob : Buffer.from(doc.file_blob);
+    res.setHeader("Content-Type", safeMime);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `${isDownload ? "attachment" : "inline"}; filename="${safeName}"`);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(buf);
+  });
+  router.delete("/employees/:id/documents/:docId", requirePermission("employees.manage"), (req, res) => {
+    const id = parseId(req.params.id);
+    const docId = parseId(req.params.docId);
+    if (!id || !docId) {
+      res.status(400).json({ error: "Invalid ID" });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, employee_code, full_name FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const existing = db.prepare(`SELECT id, doc_type, title, file_name FROM employee_documents WHERE id = ? AND employee_id = ?`).get(docId, id);
+    if (!existing) {
+      res.status(404).json({ error: "Document not found" });
+      return;
+    }
+    db.prepare(`DELETE FROM employee_documents WHERE id = ? AND employee_id = ?`).run(docId, id);
+    const adminName = req.authUser?.username || "system";
+    writeEmployeeProfileLog(
+      id,
+      "DOCUMENT_DELETE",
+      [{ field: "document", label: existing.doc_type, old_value: `${existing.title} (${existing.file_name})`, new_value: "Deleted" }],
+      "Document removed",
+      adminName
+    );
+    if (req.authUser) {
+      writeAuditLog(
+        req.authUser,
+        "DELETE",
+        "EmployeeDocument",
+        `${emp.employee_code}-DOC-${docId}`,
+        `Deleted ${existing.doc_type} "${existing.title}" for ${emp.full_name}`
+      );
+    }
+    res.json({ ok: true });
+  });
+}
+
+// server/employeeLoanRoutes.ts
+import crypto3 from "node:crypto";
+function round24(n) {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+function parseId2(raw) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+function hasAnyPerm(req, codes) {
+  const u = req.authUser;
+  if (!u) return false;
+  if (u.role_name === "Administrator") return true;
+  return codes.some((c) => u.permissions.includes(c));
+}
+function getLinkedEmployeeId(req) {
+  const u = req.authUser;
+  if (!u) return null;
+  const row = getDb().prepare(`SELECT id FROM employees WHERE linked_user_id = ? LIMIT 1`).get(u.id);
+  return row ? Number(row.id) : null;
+}
+function assertSelfOrPerm(req, res, empId, perms) {
+  if (hasAnyPerm(req, perms)) return true;
+  const linkedId = getLinkedEmployeeId(req);
+  if (linkedId && linkedId === empId) return true;
+  res.status(403).json({ error: "Permission denied: you can only access your own employee record." });
+  return false;
+}
+function makeCode(prefix, dateIso) {
+  const yr = /^\d{4}/.test(dateIso) ? dateIso.slice(0, 4) : String((/* @__PURE__ */ new Date()).getFullYear());
+  const suffix = crypto3.randomBytes(3).toString("hex").toUpperCase();
+  return `${prefix}-${yr}-${suffix}`;
+}
+function computeNextExpectedDate(issueDate) {
+  const dt = /* @__PURE__ */ new Date(`${issueDate}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return issueDate;
+  const next = new Date(dt.getTime());
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  return next.toISOString().slice(0, 10);
+}
+function getEmployeeActiveLoan(db, empId) {
+  const row = db.prepare(
+    `SELECT * FROM employee_loans
+       WHERE employee_id = ? AND status = 'Active'
+       LIMIT 1`
+  ).get(empId);
+  return row || null;
+}
+function computeLoanReconciliation(db, empId) {
+  const loanAgg = db.prepare(
+    `SELECT COALESCE(SUM(outstanding_balance), 0) AS bal
+       FROM employee_loans WHERE employee_id = ?`
+  ).get(empId);
+  const drAgg = db.prepare(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM accounting_journal_entries
+       WHERE employee_id = ? AND debit_account = 'Employee Loan Receivable'`
+  ).get(empId);
+  const crAgg = db.prepare(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM accounting_journal_entries
+       WHERE employee_id = ? AND credit_account = 'Employee Loan Receivable'`
+  ).get(empId);
+  const loanBalance = round24(Number(loanAgg?.bal || 0));
+  const receivableBalance = round24(Number(drAgg?.total || 0) - Number(crAgg?.total || 0));
+  return {
+    loan_balance: loanBalance,
+    receivable_ledger_balance: receivableBalance,
+    matches: Math.abs(loanBalance - receivableBalance) < 0.01
+  };
+}
+function applyLoanDeductionForConfirmedSalary(tx, params) {
+  const existingForSalary = tx.prepare(
+    `SELECT id, loan_id, amount FROM employee_loan_transactions
+       WHERE related_salary_id = ? AND tx_type = 'Salary Deduction' AND is_reversed = 0
+       LIMIT 1`
+  ).get(params.salaryId);
+  if (existingForSalary) {
+    const curLoan = tx.prepare(`SELECT outstanding_balance FROM employee_loans WHERE id = ?`).get(existingForSalary.loan_id);
+    return {
+      applied: false,
+      alreadyDeducted: true,
+      loanId: Number(existingForSalary.loan_id),
+      amount: round24(Number(existingForSalary.amount || 0)),
+      remainingBalance: curLoan ? round24(Number(curLoan.outstanding_balance || 0)) : null
+    };
+  }
+  const reqAmt = round24(Math.max(0, Number(params.requestedAmount || 0)));
+  if (reqAmt <= 0) {
+    return { applied: false, alreadyDeducted: false, loanId: null, amount: 0, remainingBalance: null };
+  }
+  const loan = params.loanId ? tx.prepare(`SELECT * FROM employee_loans WHERE id = ? AND employee_id = ? AND status = 'Active'`).get(params.loanId, params.employeeId) : tx.prepare(`SELECT * FROM employee_loans WHERE employee_id = ? AND status = 'Active' LIMIT 1`).get(params.employeeId);
+  if (!loan) {
+    return { applied: false, alreadyDeducted: false, loanId: null, amount: 0, remainingBalance: null };
+  }
+  const outstanding = round24(Math.max(0, Number(loan.outstanding_balance || 0)));
+  if (outstanding <= 0) {
+    return { applied: false, alreadyDeducted: false, loanId: loan.id, amount: 0, remainingBalance: 0 };
+  }
+  const deductAmt = round24(Math.min(reqAmt, outstanding));
+  const nextRepaid = round24(Number(loan.total_repaid || 0) + deductAmt);
+  const rawNextBalance = round24(outstanding - deductAmt);
+  const nextBalance = rawNextBalance <= 5e-3 ? 0 : rawNextBalance;
+  const nextStatus = nextBalance === 0 ? "Completed" : "Active";
+  const journalRef = makeCode("JR-LS", params.paymentDate);
+  const journalInfo = tx.prepare(
+    `INSERT INTO accounting_journal_entries (
+         journal_ref, entry_date, source_type, source_id, employee_id,
+         debit_account, credit_account, amount, description, created_by
+       ) VALUES (?, ?, 'EmployeeLoanSalaryDeduction', ?, ?, 'Salaries Payable', 'Employee Loan Receivable', ?, ?, ?)`
+  ).run(
+    journalRef,
+    params.paymentDate,
+    params.salaryId,
+    params.employeeId,
+    deductAmt,
+    `Loan installment recovered from salary (${params.monthLabel}) \u2014 ${loan.loan_code}`,
+    params.actor
+  );
+  const journalId = Number(journalInfo.lastInsertRowid);
+  tx.prepare(
+    `UPDATE employee_loans
+     SET total_repaid = ?, outstanding_balance = ?, status = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(nextRepaid, nextBalance, nextStatus, loan.id);
+  const txRef = `LOAN-SAL-${loan.id}-${params.salaryId}-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`;
+  tx.prepare(
+    `INSERT INTO employee_loan_transactions (
+       tx_ref, loan_id, employee_id, tx_date, tx_type, amount, payment_method,
+       description, notes, balance_after, related_salary_id, related_journal_id, created_by
+     ) VALUES (?, ?, ?, ?, 'Salary Deduction', ?, 'Salary Deduction', ?, ?, ?, ?, ?, ?)`
+  ).run(
+    txRef,
+    loan.id,
+    params.employeeId,
+    params.paymentDate,
+    deductAmt,
+    `Salary Deduction \u2014 ${params.monthLabel} (${loan.loan_code})`,
+    nextStatus === "Completed" ? "Final installment \u2014 loan completed." : "",
+    nextBalance,
+    params.salaryId,
+    journalId,
+    params.actor
+  );
+  tx.prepare(
+    `UPDATE salary_payments SET loan_id = ?, loan_deduction = ? WHERE id = ?`
+  ).run(loan.id, deductAmt, params.salaryId);
+  return {
+    applied: true,
+    alreadyDeducted: false,
+    loanId: loan.id,
+    amount: deductAmt,
+    remainingBalance: nextBalance
+  };
+}
+function registerEmployeeLoanRoutes(router) {
+  router.get(
+    "/cashbook",
+    requireAnyPermission(["reports.view", "salaries.view", "salaries.edit", "expenses.manage"]),
+    (req, res) => {
+      const db = getDb();
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || "")) ? String(req.query.from) : "2000-01-01";
+      const to = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to || "")) ? String(req.query.to) : "2099-12-31";
+      const empId = parseId2(req.query.employee_id);
+      const entries = empId ? db.prepare(
+        `SELECT cb.*, e.employee_code, e.full_name AS employee_name
+               FROM cashbook_entries cb
+               LEFT JOIN employees e ON e.id = cb.employee_id
+               WHERE cb.entry_date BETWEEN ? AND ? AND cb.employee_id = ?
+               ORDER BY cb.entry_date DESC, cb.id DESC`
+      ).all(from, to, empId) : db.prepare(
+        `SELECT cb.*, e.employee_code, e.full_name AS employee_name
+               FROM cashbook_entries cb
+               LEFT JOIN employees e ON e.id = cb.employee_id
+               WHERE cb.entry_date BETWEEN ? AND ?
+               ORDER BY cb.entry_date DESC, cb.id DESC`
+      ).all(from, to);
+      let totalCashIn = 0;
+      let totalCashOut = 0;
+      for (const r of entries) {
+        if (r.direction === "Cash In") totalCashIn = round24(totalCashIn + Number(r.amount || 0));
+        else totalCashOut = round24(totalCashOut + Number(r.amount || 0));
+      }
+      const totalReceivable = Number(
+        db.prepare(`SELECT COALESCE(SUM(outstanding_balance), 0) AS s FROM employee_loans WHERE status = 'Active'`).get()?.s ?? 0
+      );
+      res.json({
+        entries,
+        summary: {
+          total_cash_in: totalCashIn,
+          total_cash_out: totalCashOut,
+          net_cash_flow: round24(totalCashIn - totalCashOut),
+          total_loan_receivable: round24(totalReceivable)
+        }
+      });
+    }
+  );
+  router.get("/employees/:id/loans", (req, res) => {
+    const empId = parseId2(req.params.id);
+    if (!empId) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    if (!assertSelfOrPerm(req, res, empId, ["employees.manage", "salaries.view", "salaries.edit", "salaries.approve"])) return;
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, employee_code, full_name, monthly_salary FROM employees WHERE id = ?`).get(empId);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const loans = db.prepare(
+      `SELECT l.*, e.employee_code, e.full_name AS employee_name
+         FROM employee_loans l
+         JOIN employees e ON e.id = l.employee_id
+         WHERE l.employee_id = ?
+         ORDER BY CASE WHEN l.status = 'Active' THEN 0 ELSE 1 END, l.issue_date DESC, l.id DESC`
+    ).all(empId);
+    const activeLoan = loans.find((l) => l.status === "Active") || null;
+    const latestLoan = activeLoan || loans[0] || null;
+    const rawFrom = String(req.query.from || "").trim();
+    const rawTo = String(req.query.to || "").trim();
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : "";
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : "";
+    const txWhere = ["t.employee_id = ?"];
+    const txParams = [empId];
+    if (from) {
+      txWhere.push("t.tx_date >= ?");
+      txParams.push(from);
+    }
+    if (to) {
+      txWhere.push("t.tx_date <= ?");
+      txParams.push(to);
+    }
+    const transactions = db.prepare(
+      `SELECT t.*, l.loan_code
+         FROM employee_loan_transactions t
+         JOIN employee_loans l ON l.id = t.loan_id
+         WHERE ${txWhere.join(" AND ")}
+         ORDER BY t.tx_date DESC, t.id DESC`
+    ).all(...txParams);
+    const cashbookEntries = db.prepare(
+      `SELECT * FROM cashbook_entries
+         WHERE employee_id = ? AND reference_type LIKE 'employee_loan%'
+         ORDER BY entry_date DESC, id DESC`
+    ).all(empId);
+    const journalEntries = db.prepare(
+      `SELECT * FROM accounting_journal_entries
+         WHERE employee_id = ?
+         ORDER BY entry_date DESC, id DESC`
+    ).all(empId);
+    const totalLoanAmount = activeLoan ? round24(Number(activeLoan.loan_amount || 0)) : latestLoan ? round24(Number(latestLoan.loan_amount || 0)) : 0;
+    const totalRepaid = activeLoan ? round24(Number(activeLoan.total_repaid || 0)) : latestLoan ? round24(Number(latestLoan.total_repaid || 0)) : 0;
+    const remainingBalance = activeLoan ? round24(Number(activeLoan.outstanding_balance || 0)) : 0;
+    const monthlyInstallment = activeLoan ? round24(Math.min(Number(activeLoan.monthly_installment || 0), remainingBalance)) : 0;
+    const progressPercent = totalLoanAmount > 0 ? Math.min(100, Math.max(0, Math.round(totalRepaid / totalLoanAmount * 100))) : 0;
+    let nextExpected = null;
+    if (activeLoan) {
+      const paidInstallments = Number(
+        db.prepare(
+          `SELECT COUNT(*) AS c FROM employee_loan_transactions
+               WHERE loan_id = ? AND tx_type = 'Salary Deduction' AND is_reversed = 0`
+        ).get(activeLoan.id)?.c ?? 0
+      );
+      let cursor = activeLoan.issue_date;
+      for (let i = 0; i <= paidInstallments; i++) {
+        cursor = computeNextExpectedDate(cursor);
+      }
+      nextExpected = cursor;
+    }
+    const reconciliation = computeLoanReconciliation(db, empId);
+    res.json({
+      employee: emp,
+      active_loan: activeLoan,
+      loans,
+      summary: {
+        total_loan_amount: totalLoanAmount,
+        total_repaid: totalRepaid,
+        remaining_balance: remainingBalance,
+        monthly_installment: monthlyInstallment,
+        status: activeLoan ? "Active" : loans.length > 0 ? "Completed" : "None",
+        progress_percent: activeLoan ? progressPercent : loans.length > 0 ? 100 : 0,
+        issue_date: latestLoan?.issue_date || null,
+        next_expected_installment: nextExpected,
+        active_loan_count: loans.filter((l) => l.status === "Active").length,
+        completed_loan_count: loans.filter((l) => l.status === "Completed").length
+      },
+      transactions,
+      cashbook_entries: cashbookEntries,
+      journal_entries: journalEntries,
+      accounting_reconciliation: reconciliation
+    });
+  });
+  router.post(
+    "/employees/:id/loans",
+    requireAnyPermission(["employees.manage", "salaries.edit", "salaries.approve"]),
+    (req, res) => {
+      const empId = parseId2(req.params.id);
+      if (!empId) {
+        res.status(400).json({ error: "Invalid employee ID" });
+        return;
+      }
+      const parsed = employeeLoanCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid loan details." });
+        return;
+      }
+      const d = parsed.data;
+      const loanAmount = round24(d.loan_amount);
+      const installment = round24(d.monthly_installment);
+      if (installment > loanAmount) {
+        res.status(400).json({ error: "Monthly installment cannot exceed total loan amount." });
+        return;
+      }
+      const db = getDb();
+      const emp = db.prepare(`SELECT id, employee_code, full_name FROM employees WHERE id = ?`).get(empId);
+      if (!emp) {
+        res.status(404).json({ error: "Employee not found" });
+        return;
+      }
+      const existingActive = getEmployeeActiveLoan(db, empId);
+      if (existingActive) {
+        res.status(409).json({
+          error: `${emp.full_name} already has an active loan (${existingActive.loan_code}) with remaining balance ${existingActive.outstanding_balance}. Settle it before issuing a new loan.`
+        });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      const loanCode = makeCode("LN", d.issue_date);
+      const cbCode = makeCode("CB", d.issue_date);
+      const jrRef = makeCode("JR-LI", d.issue_date);
+      try {
+        const createdLoan = withTransaction((tx) => {
+          const cbInfo = tx.prepare(
+            `INSERT INTO cashbook_entries (
+                 entry_code, entry_date, direction, category, amount, payment_method,
+                 reference_type, employee_id, description, notes, created_by
+               ) VALUES (?, ?, 'Cash Out', 'Employee Loan Issued', ?, ?, 'employee_loan_issue', ?, ?, ?, ?)`
+          ).run(
+            cbCode,
+            d.issue_date,
+            loanAmount,
+            d.payment_method,
+            empId,
+            `Loan issued to ${emp.full_name} (${loanCode})${d.reason ? ` \u2014 ${d.reason}` : ""}`,
+            d.notes,
+            actor
+          );
+          const cashbookId = Number(cbInfo.lastInsertRowid);
+          const loanInfo = tx.prepare(
+            `INSERT INTO employee_loans (
+                 loan_code, employee_id, loan_amount, monthly_installment,
+                 total_repaid, outstanding_balance, issue_date, reason, notes,
+                 payment_method, status, cashbook_entry_id, created_by
+               ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+          ).run(
+            loanCode,
+            empId,
+            loanAmount,
+            installment,
+            loanAmount,
+            d.issue_date,
+            d.reason,
+            d.notes,
+            d.payment_method,
+            cashbookId,
+            actor
+          );
+          const loanId = Number(loanInfo.lastInsertRowid);
+          tx.prepare(`UPDATE cashbook_entries SET reference_id = ? WHERE id = ?`).run(loanId, cashbookId);
+          const jrInfo = tx.prepare(
+            `INSERT INTO accounting_journal_entries (
+                 journal_ref, entry_date, source_type, source_id, employee_id,
+                 debit_account, credit_account, amount, description, created_by
+               ) VALUES (?, ?, 'EmployeeLoanIssued', ?, ?, 'Employee Loan Receivable', 'Cash', ?, ?, ?)`
+          ).run(
+            jrRef,
+            d.issue_date,
+            loanId,
+            empId,
+            loanAmount,
+            `Interest-free loan issued to ${emp.full_name} (${loanCode})`,
+            actor
+          );
+          const journalId = Number(jrInfo.lastInsertRowid);
+          tx.prepare(
+            `INSERT INTO employee_loan_transactions (
+               tx_ref, loan_id, employee_id, tx_date, tx_type, amount, payment_method,
+               description, notes, balance_after, related_cashbook_id, related_journal_id, created_by
+             ) VALUES (?, ?, ?, ?, 'Loan Issued', ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            `LOAN-ISSUE-${loanId}`,
+            loanId,
+            empId,
+            d.issue_date,
+            loanAmount,
+            d.payment_method,
+            d.reason ? `Loan Issued \u2014 ${d.reason}` : `Loan Issued (${loanCode})`,
+            d.notes,
+            loanAmount,
+            cashbookId,
+            journalId,
+            actor
+          );
+          return tx.prepare(`SELECT * FROM employee_loans WHERE id = ?`).get(loanId);
+        });
+        if (req.authUser) {
+          writeAuditLog(
+            req.authUser,
+            "CREATE",
+            "EmployeeLoan",
+            loanCode,
+            `Issued interest-free loan of ${loanAmount} (installment ${installment}/month) to ${emp.full_name} via ${d.payment_method}`
+          );
+        }
+        res.status(201).json({ loan: createdLoan });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("idx_employee_loans_one_active") || msg.includes("UNIQUE")) {
+          res.status(409).json({
+            error: `${emp.full_name} already has an active loan. Settle the existing loan before issuing a new one.`
+          });
+          return;
+        }
+        res.status(500).json({ error: "Failed to issue employee loan." });
+      }
+    }
+  );
+  router.post(
+    "/employees/:id/loans/:loanId/repayments",
+    requireAnyPermission(["employees.manage", "salaries.edit", "salaries.approve"]),
+    (req, res) => {
+      const empId = parseId2(req.params.id);
+      const loanId = parseId2(req.params.loanId);
+      if (!empId || !loanId) {
+        res.status(400).json({ error: "Invalid employee or loan ID" });
+        return;
+      }
+      const parsed = employeeLoanRepaymentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid repayment details." });
+        return;
+      }
+      const d = parsed.data;
+      const repayAmount = round24(d.amount);
+      const db = getDb();
+      const emp = db.prepare(`SELECT id, full_name FROM employees WHERE id = ?`).get(empId);
+      if (!emp) {
+        res.status(404).json({ error: "Employee not found" });
+        return;
+      }
+      const loan = db.prepare(`SELECT * FROM employee_loans WHERE id = ? AND employee_id = ?`).get(loanId, empId);
+      if (!loan) {
+        res.status(404).json({ error: "Loan record not found" });
+        return;
+      }
+      if (loan.status !== "Active" || Number(loan.outstanding_balance || 0) <= 0) {
+        res.status(409).json({ error: "This loan is already fully repaid and completed." });
+        return;
+      }
+      if (repayAmount > round24(Number(loan.outstanding_balance || 0)) + 1e-3) {
+        res.status(400).json({
+          error: `Repayment amount (${repayAmount}) cannot exceed remaining balance (${round24(loan.outstanding_balance)}).`
+        });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      const cbCode = makeCode("CB", d.repayment_date);
+      const jrRef = makeCode("JR-LR", d.repayment_date);
+      const txRef = `LOAN-CASH-${loanId}-${crypto3.randomBytes(4).toString("hex").toUpperCase()}`;
+      try {
+        const result = withTransaction((tx) => {
+          const fresh = tx.prepare(`SELECT * FROM employee_loans WHERE id = ? AND employee_id = ?`).get(loanId, empId);
+          const freshBal = round24(Number(fresh.outstanding_balance || 0));
+          if (repayAmount > freshBal + 1e-3) {
+            throw new Error(`EXCEEDS_BALANCE:${freshBal}`);
+          }
+          const nextRepaid = round24(Number(fresh.total_repaid || 0) + repayAmount);
+          const rawBal = round24(freshBal - repayAmount);
+          const nextBal = rawBal <= 5e-3 ? 0 : rawBal;
+          const nextStatus = nextBal === 0 ? "Completed" : "Active";
+          const cbInfo = tx.prepare(
+            `INSERT INTO cashbook_entries (
+                 entry_code, entry_date, direction, category, amount, payment_method,
+                 reference_type, reference_id, employee_id, description, notes, created_by
+               ) VALUES (?, ?, 'Cash In', 'Employee Loan Repayment', ?, ?, 'employee_loan_repayment', ?, ?, ?, ?, ?)`
+          ).run(
+            cbCode,
+            d.repayment_date,
+            repayAmount,
+            d.payment_method,
+            loanId,
+            empId,
+            `${d.description || "Cash repayment"} \u2014 ${emp.full_name} (${fresh.loan_code})`,
+            d.notes,
+            actor
+          );
+          const cashbookId = Number(cbInfo.lastInsertRowid);
+          const jrInfo = tx.prepare(
+            `INSERT INTO accounting_journal_entries (
+                 journal_ref, entry_date, source_type, source_id, employee_id,
+                 debit_account, credit_account, amount, description, created_by
+               ) VALUES (?, ?, 'EmployeeLoanCashRepayment', ?, ?, 'Cash', 'Employee Loan Receivable', ?, ?, ?)`
+          ).run(
+            jrRef,
+            d.repayment_date,
+            loanId,
+            empId,
+            repayAmount,
+            `Cash loan repayment from ${emp.full_name} (${fresh.loan_code})`,
+            actor
+          );
+          const journalId = Number(jrInfo.lastInsertRowid);
+          tx.prepare(
+            `UPDATE employee_loans
+             SET total_repaid = ?, outstanding_balance = ?, status = ?, updated_at = datetime('now')
+             WHERE id = ?`
+          ).run(nextRepaid, nextBal, nextStatus, loanId);
+          const txInfo = tx.prepare(
+            `INSERT INTO employee_loan_transactions (
+                 tx_ref, loan_id, employee_id, tx_date, tx_type, amount, payment_method,
+                 description, notes, balance_after, related_cashbook_id, related_journal_id, created_by
+               ) VALUES (?, ?, ?, ?, 'Cash Repayment', ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            txRef,
+            loanId,
+            empId,
+            d.repayment_date,
+            repayAmount,
+            d.payment_method,
+            d.description || "Manual cash repayment",
+            d.notes,
+            nextBal,
+            cashbookId,
+            journalId,
+            actor
+          );
+          return {
+            loan: tx.prepare(`SELECT * FROM employee_loans WHERE id = ?`).get(loanId),
+            transaction: tx.prepare(`SELECT * FROM employee_loan_transactions WHERE id = ?`).get(Number(txInfo.lastInsertRowid))
+          };
+        });
+        if (req.authUser) {
+          writeAuditLog(
+            req.authUser,
+            "PAYMENT",
+            "EmployeeLoan",
+            loan.loan_code,
+            `Recorded cash repayment of ${repayAmount} from ${emp.full_name} via ${d.payment_method}`
+          );
+        }
+        res.status(201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.startsWith("EXCEEDS_BALANCE:")) {
+          res.status(400).json({ error: `Repayment amount exceeds remaining balance (${msg.split(":")[1]}).` });
+          return;
+        }
+        res.status(500).json({ error: "Failed to record loan repayment." });
+      }
+    }
+  );
+  router.post(
+    "/employees/:id/loans/:loanId/adjust-installment",
+    requireAnyPermission(["employees.manage", "salaries.edit", "salaries.approve"]),
+    (req, res) => {
+      const empId = parseId2(req.params.id);
+      const loanId = parseId2(req.params.loanId);
+      if (!empId || !loanId) {
+        res.status(400).json({ error: "Invalid employee or loan ID" });
+        return;
+      }
+      const parsed = employeeLoanAdjustSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid installment adjustment." });
+        return;
+      }
+      const d = parsed.data;
+      const newInst = round24(d.monthly_installment);
+      const db = getDb();
+      const loan = db.prepare(`SELECT * FROM employee_loans WHERE id = ? AND employee_id = ?`).get(loanId, empId);
+      if (!loan) {
+        res.status(404).json({ error: "Loan record not found" });
+        return;
+      }
+      if (loan.status !== "Active") {
+        res.status(409).json({ error: "Cannot adjust installment on a completed loan." });
+        return;
+      }
+      if (newInst > round24(Number(loan.loan_amount || 0))) {
+        res.status(400).json({ error: "Monthly installment cannot exceed the original loan amount." });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      const effDate = d.effective_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      const oldInst = round24(Number(loan.monthly_installment || 0));
+      const updated = withTransaction((tx) => {
+        tx.prepare(
+          `UPDATE employee_loans SET monthly_installment = ?, updated_at = datetime('now') WHERE id = ?`
+        ).run(newInst, loanId);
+        tx.prepare(
+          `INSERT INTO employee_loan_transactions (
+             tx_ref, loan_id, employee_id, tx_date, tx_type, amount, payment_method,
+             description, notes, balance_after, created_by
+           ) VALUES (?, ?, ?, ?, 'Installment Adjustment', ?, 'N/A', ?, ?, ?, ?)`
+        ).run(
+          `LOAN-ADJ-${loanId}-${crypto3.randomBytes(4).toString("hex").toUpperCase()}`,
+          loanId,
+          empId,
+          effDate,
+          newInst,
+          `Installment changed: ${oldInst} -> ${newInst} (${d.reason})`,
+          d.notes,
+          round24(Number(loan.outstanding_balance || 0)),
+          actor
+        );
+        return tx.prepare(`SELECT * FROM employee_loans WHERE id = ?`).get(loanId);
+      });
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "UPDATE", "EmployeeLoan", loan.loan_code, `Adjusted installment ${oldInst} -> ${newInst}: ${d.reason}`);
+      }
+      res.json({ loan: updated });
+    }
+  );
+  router.post(
+    "/employees/:id/loans/:loanId/transactions/:txId/reverse",
+    requireAnyPermission(["employees.manage", "salaries.approve"]),
+    (req, res) => {
+      const empId = parseId2(req.params.id);
+      const loanId = parseId2(req.params.loanId);
+      const txId = parseId2(req.params.txId);
+      if (!empId || !loanId || !txId) {
+        res.status(400).json({ error: "Invalid ID parameter" });
+        return;
+      }
+      const parsed = employeeLoanReverseSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Please provide a reversal reason." });
+        return;
+      }
+      const db = getDb();
+      const orig = db.prepare(`SELECT * FROM employee_loan_transactions WHERE id = ? AND loan_id = ? AND employee_id = ?`).get(txId, loanId, empId);
+      if (!orig) {
+        res.status(404).json({ error: "Loan transaction not found" });
+        return;
+      }
+      if (Number(orig.is_reversed || 0) === 1) {
+        res.status(409).json({ error: "This transaction has already been reversed." });
+        return;
+      }
+      if (orig.tx_type === "Installment Adjustment") {
+        res.status(400).json({ error: "Installment adjustment notes cannot be reversed; record a new adjustment instead." });
+        return;
+      }
+      if (orig.tx_type === "Loan Issued") {
+        const activeRepays = Number(
+          db.prepare(
+            `SELECT COUNT(*) AS c FROM employee_loan_transactions
+                 WHERE loan_id = ? AND tx_type IN ('Salary Deduction', 'Cash Repayment') AND is_reversed = 0`
+          ).get(loanId)?.c ?? 0
+        );
+        if (activeRepays > 0) {
+          res.status(409).json({ error: "Reverse all repayments on this loan before reversing the loan issuance." });
+          return;
+        }
+      }
+      const loan = db.prepare(`SELECT * FROM employee_loans WHERE id = ?`).get(loanId);
+      if ((orig.tx_type === "Cash Repayment" || orig.tx_type === "Salary Deduction") && loan.status === "Completed") {
+        const otherActive = getEmployeeActiveLoan(db, empId);
+        if (otherActive && otherActive.id !== loanId) {
+          res.status(409).json({
+            error: `Cannot reopen this loan because employee already has another active loan (${otherActive.loan_code}).`
+          });
+          return;
+        }
+      }
+      const actor = req.authUser?.username || "system";
+      const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      const amt = round24(Number(orig.amount || 0));
+      const reason = parsed.data.reason;
+      try {
+        const result = withTransaction((tx) => {
+          let revCashbookId = null;
+          let revJournalId = null;
+          let nextRepaid = round24(Number(loan.total_repaid || 0));
+          let nextBalance = round24(Number(loan.outstanding_balance || 0));
+          let nextStatus = loan.status;
+          if (orig.tx_type === "Cash Repayment") {
+            nextRepaid = Math.max(0, round24(nextRepaid - amt));
+            nextBalance = round24(nextBalance + amt);
+            nextStatus = "Active";
+            const cbInfo = tx.prepare(
+              `INSERT INTO cashbook_entries (
+                   entry_code, entry_date, direction, category, amount, payment_method,
+                   reference_type, reference_id, employee_id, description, notes, created_by
+                 ) VALUES (?, ?, 'Cash Out', 'Employee Loan Reversal', ?, ?, 'employee_loan_reversal', ?, ?, ?, ?, ?)`
+            ).run(
+              makeCode("CB", today),
+              today,
+              amt,
+              String(orig.payment_method || "Cash"),
+              loanId,
+              empId,
+              `Reversal of cash repayment ${String(orig.tx_ref)} \u2014 ${reason}`,
+              "",
+              actor
+            );
+            revCashbookId = Number(cbInfo.lastInsertRowid);
+            const jrInfo = tx.prepare(
+              `INSERT INTO accounting_journal_entries (
+                   journal_ref, entry_date, source_type, source_id, employee_id,
+                   debit_account, credit_account, amount, description, created_by
+                 ) VALUES (?, ?, 'EmployeeLoanReversal', ?, ?, 'Employee Loan Receivable', 'Cash', ?, ?, ?)`
+            ).run(
+              makeCode("JR-RV", today),
+              today,
+              txId,
+              empId,
+              amt,
+              `Reversal of cash repayment ${String(orig.tx_ref)} \u2014 ${reason}`,
+              actor
+            );
+            revJournalId = Number(jrInfo.lastInsertRowid);
+          } else if (orig.tx_type === "Salary Deduction") {
+            nextRepaid = Math.max(0, round24(nextRepaid - amt));
+            nextBalance = round24(nextBalance + amt);
+            nextStatus = "Active";
+            const jrInfo = tx.prepare(
+              `INSERT INTO accounting_journal_entries (
+                   journal_ref, entry_date, source_type, source_id, employee_id,
+                   debit_account, credit_account, amount, description, created_by
+                 ) VALUES (?, ?, 'EmployeeLoanReversal', ?, ?, 'Employee Loan Receivable', 'Salaries Payable', ?, ?, ?)`
+            ).run(
+              makeCode("JR-RV", today),
+              today,
+              txId,
+              empId,
+              amt,
+              `Reversal of salary deduction ${String(orig.tx_ref)} \u2014 ${reason}`,
+              actor
+            );
+            revJournalId = Number(jrInfo.lastInsertRowid);
+          } else if (orig.tx_type === "Loan Issued") {
+            nextBalance = 0;
+            nextRepaid = 0;
+            nextStatus = "Completed";
+            const cbInfo = tx.prepare(
+              `INSERT INTO cashbook_entries (
+                   entry_code, entry_date, direction, category, amount, payment_method,
+                   reference_type, reference_id, employee_id, description, notes, created_by
+                 ) VALUES (?, ?, 'Cash In', 'Employee Loan Reversal', ?, ?, 'employee_loan_reversal', ?, ?, ?, ?, ?)`
+            ).run(
+              makeCode("CB", today),
+              today,
+              amt,
+              String(orig.payment_method || "Cash"),
+              loanId,
+              empId,
+              `Reversal of loan issued ${loan.loan_code} \u2014 ${reason}`,
+              "",
+              actor
+            );
+            revCashbookId = Number(cbInfo.lastInsertRowid);
+            const jrInfo = tx.prepare(
+              `INSERT INTO accounting_journal_entries (
+                   journal_ref, entry_date, source_type, source_id, employee_id,
+                   debit_account, credit_account, amount, description, created_by
+                 ) VALUES (?, ?, 'EmployeeLoanReversal', ?, ?, 'Cash', 'Employee Loan Receivable', ?, ?, ?)`
+            ).run(
+              makeCode("JR-RV", today),
+              today,
+              txId,
+              empId,
+              amt,
+              `Reversal of loan issued ${loan.loan_code} \u2014 ${reason}`,
+              actor
+            );
+            revJournalId = Number(jrInfo.lastInsertRowid);
+          }
+          tx.prepare(`UPDATE employee_loan_transactions SET is_reversed = 1 WHERE id = ?`).run(txId);
+          tx.prepare(
+            `UPDATE employee_loans
+             SET total_repaid = ?, outstanding_balance = ?, status = ?, updated_at = datetime('now')
+             WHERE id = ?`
+          ).run(nextRepaid, nextBalance, nextStatus, loanId);
+          tx.prepare(
+            `INSERT INTO employee_loan_transactions (
+               tx_ref, loan_id, employee_id, tx_date, tx_type, amount, payment_method,
+               description, notes, balance_after, related_cashbook_id, related_journal_id,
+               reversal_of_tx_id, is_reversed, created_by
+             ) VALUES (?, ?, ?, ?, 'Installment Adjustment', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+          ).run(
+            `LOAN-REV-${txId}-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`,
+            loanId,
+            empId,
+            today,
+            -amt,
+            String(orig.payment_method || "Cash"),
+            `Reversal of ${String(orig.tx_type)} (${String(orig.tx_ref)}): ${reason}`,
+            "",
+            nextBalance,
+            revCashbookId,
+            revJournalId,
+            txId,
+            actor
+          );
+          return tx.prepare(`SELECT * FROM employee_loans WHERE id = ?`).get(loanId);
+        });
+        if (req.authUser) {
+          writeAuditLog(req.authUser, "REVERSE", "EmployeeLoan", loan.loan_code, `Reversed ${String(orig.tx_type)} (${amt}): ${reason}`);
+        }
+        res.json({ loan: result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("idx_employee_loans_one_active")) {
+          res.status(409).json({ error: "Cannot reopen loan: employee already has another active loan." });
+          return;
+        }
+        res.status(500).json({ error: "Failed to reverse loan transaction." });
+      }
+    }
+  );
+}
+
+// server/hrPayrollRoutes.ts
+function parseId3(raw) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+function getSettingsMap2() {
+  const rows = getDb().prepare(`SELECT setting_key, setting_value FROM company_settings`).all();
+  const map = {};
+  for (const r of rows) map[r.setting_key] = r.setting_value;
+  return map;
+}
+function hasAnyPerm2(req, codes) {
+  const u = req.authUser;
+  if (!u) return false;
+  if (u.role_name === "Administrator") return true;
+  return codes.some((c) => u.permissions.includes(c));
+}
+function getLinkedEmployeeId2(req) {
+  const u = req.authUser;
+  if (!u) return null;
+  const row = getDb().prepare(`SELECT id FROM employees WHERE linked_user_id = ? LIMIT 1`).get(u.id);
+  return row ? Number(row.id) : null;
+}
+function assertSelfOrPerm2(req, res, empId, perms) {
+  if (hasAnyPerm2(req, perms)) return true;
+  const linkedId = getLinkedEmployeeId2(req);
+  if (linkedId && linkedId === empId) return true;
+  res.status(403).json({ error: "Permission denied: you can only access your own employee record." });
+  return false;
+}
+function round25(n) {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+function enumerateDatesInclusive(startDate, endDate) {
+  const out = [];
+  if (endDate < startDate) return out;
+  let cur = startDate;
+  for (let i = 0; i < 366; i++) {
+    out.push(cur);
+    if (cur === endDate) break;
+    cur = shiftIsoDate(cur, 1);
+  }
+  return out;
+}
+function leaveCategoryPayType(category) {
+  return category === "Unpaid" ? "Unpaid" : "Paid";
+}
+function isMonthLockedForEmployee(db, empId, monthKey) {
+  const row = db.prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND is_locked = 1 LIMIT 1`).get(empId, monthKey);
+  return Boolean(row);
+}
+function computeLeaveBalancesForYear(db, emp, year) {
+  const globals = extractGlobalPayrollSettings(getSettingsMap2());
+  const policy = resolveEmployeePolicy(emp, globals);
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
+  const rows = db.prepare(
+    `SELECT leave_category, pay_type, total_days, status
+       FROM leave_requests
+       WHERE employee_id = ? AND start_date BETWEEN ? AND ?`
+  ).all(emp.id, yearStart, yearEnd);
+  let casualUsed = 0;
+  let sickUsed = 0;
+  let annualUsed = 0;
+  let paidTotal = 0;
+  let unpaidTotal = 0;
+  let halfDayTotal = 0;
+  let pendingCount = 0;
+  for (const r of rows) {
+    if (r.status === "Pending") {
+      pendingCount += 1;
+      continue;
+    }
+    if (r.status !== "Approved") continue;
+    const days = Number(r.total_days || 0);
+    if (r.leave_category === "Casual") casualUsed += days;
+    else if (r.leave_category === "Sick") sickUsed += days;
+    else if (r.leave_category === "Annual") annualUsed += days;
+    else if (r.leave_category === "Half-Day") halfDayTotal += days;
+    if (r.pay_type === "Unpaid") unpaidTotal += days;
+    else paidTotal += days;
+  }
+  return {
+    year,
+    casual: {
+      quota: policy.casualLeaveQuota,
+      used: round25(casualUsed),
+      remaining: Math.max(0, round25(policy.casualLeaveQuota - casualUsed))
+    },
+    sick: {
+      quota: policy.sickLeaveQuota,
+      used: round25(sickUsed),
+      remaining: Math.max(0, round25(policy.sickLeaveQuota - sickUsed))
+    },
+    annual: {
+      quota: policy.annualLeaveQuota,
+      used: round25(annualUsed),
+      remaining: Math.max(0, round25(policy.annualLeaveQuota - annualUsed))
+    },
+    paid_total: round25(paidTotal),
+    unpaid_total: round25(unpaidTotal),
+    half_day_total: round25(halfDayTotal),
+    pending_count: pendingCount
+  };
+}
+function getApprovedOvertimeSummary(db, empId, monthKey, requireApproval) {
+  const { from, to } = getMonthDateBounds(monthKey);
+  const allRows = db.prepare(
+    `SELECT ot_date, day_type, ot_hours, ot_rate, ot_amount, status
+       FROM overtime_records
+       WHERE employee_id = ? AND ot_date BETWEEN ? AND ?`
+  ).all(empId, from, to);
+  const coveredDates = new Set(allRows.map((r) => String(r.ot_date)));
+  const rows = allRows.filter(
+    (r) => requireApproval ? r.status === "Approved" : r.status !== "Rejected"
+  );
+  let normalHours = 0;
+  let normalAmount = 0;
+  let holidayHours = 0;
+  let holidayAmount = 0;
+  for (const r of rows) {
+    const h = Number(r.ot_hours || 0);
+    const a = Number(r.ot_amount || 0);
+    if (r.day_type === "Holiday") {
+      holidayHours += h;
+      holidayAmount += a;
+    } else {
+      normalHours += h;
+      normalAmount += a;
+    }
+  }
+  return {
+    normal_hours: round25(normalHours),
+    normal_rate: normalHours > 0 ? round25(normalAmount / normalHours) : 0,
+    normal_amount: round25(normalAmount),
+    holiday_hours: round25(holidayHours),
+    holiday_rate: holidayHours > 0 ? round25(holidayAmount / holidayHours) : 0,
+    holiday_amount: round25(holidayAmount),
+    total_hours: round25(normalHours + holidayHours),
+    total_amount: round25(normalAmount + holidayAmount),
+    record_count: rows.length,
+    covered_dates: coveredDates
+  };
+}
+function getPendingLedgerTotalsByType(db, empId, monthKey) {
+  const rows = db.prepare(
+    `SELECT COALESCE(entry_type, 'Advance') AS entry_type, COALESCE(SUM(amount), 0) AS total
+       FROM employee_advances
+       WHERE employee_id = ? AND month_key = ? AND status = 'Approved' AND deducted_in_salary_id IS NULL
+       GROUP BY COALESCE(entry_type, 'Advance')`
+  ).all(empId, monthKey);
+  let bonus = 0;
+  let deduction = 0;
+  let advance = 0;
+  for (const r of rows) {
+    if (r.entry_type === "Bonus") bonus = round25(Number(r.total || 0));
+    else if (r.entry_type === "Deduction") deduction = round25(Number(r.total || 0));
+    else advance = round25(Number(r.total || 0));
+  }
+  return { bonus, deduction, advance };
+}
+function buildEmployeePolicyPreview(db, emp, monthKey, opts) {
+  const globals = extractGlobalPayrollSettings(getSettingsMap2());
+  const policy = resolveEmployeePolicy(emp, globals);
+  const { from, to } = getMonthDateBounds(monthKey);
+  const effectiveBase = opts?.baseSalary !== void 0 && Number.isFinite(opts.baseSalary) && opts.baseSalary >= 0 ? opts.baseSalary : Number(emp.monthly_salary || 0);
+  const workingDays = opts?.workingDays !== void 0 && opts.workingDays >= 1 && opts.workingDays <= 31 ? Math.round(opts.workingDays) : policy.workingDays;
+  const effectivePolicy = { ...policy, workingDays };
+  const attRows = db.prepare(
+    `SELECT * FROM attendance_records
+       WHERE employee_id = ? AND attendance_date BETWEEN ? AND ?
+       ORDER BY attendance_date ASC`
+  ).all(emp.id, from, to);
+  const enrichedRecords = attRows.map((rec) => {
+    const metrics = calculateDailyAttendanceMetrics({
+      checkIn: String(rec.check_in || ""),
+      checkOut: String(rec.check_out || ""),
+      schedule: effectivePolicy,
+      currentStatus: String(rec.status || "Present")
+    });
+    const isManual = Number(rec.is_manual_edit || 0) === 1;
+    const storedLate = Number(rec.late_minutes || 0);
+    const storedOt = Number(rec.overtime_minutes || 0);
+    return {
+      attendance_date: String(rec.attendance_date),
+      status: String(rec.status),
+      leave_type: String(rec.leave_type || "None"),
+      check_in: String(rec.check_in || ""),
+      check_out: String(rec.check_out || ""),
+      late_minutes: isManual && storedLate !== metrics.lateMinutes ? storedLate : metrics.lateMinutes,
+      early_departure_minutes: metrics.earlyDepartureMinutes,
+      overtime_minutes: isManual && storedOt !== metrics.overtimeMinutes ? storedOt : metrics.overtimeMinutes,
+      work_minutes: metrics.workMinutes,
+      notes: String(rec.notes || "")
+    };
+  });
+  const summary = summarizeAttendanceRecords(enrichedRecords, monthKey);
+  const lateRecords = enrichedRecords.filter((r) => r.late_minutes > 0);
+  const approvedOt = getApprovedOvertimeSummary(db, emp.id, monthKey, effectivePolicy.overtimeRequireApproval);
+  const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, effectiveBase, effectivePolicy);
+  const uncoveredAttOtMins = enrichedRecords.filter((r) => !approvedOt.covered_dates.has(r.attendance_date)).reduce((sum, r) => sum + Number(r.overtime_minutes || 0), 0);
+  const uncoveredAttOtHours = effectivePolicy.overtimeEnabled ? round25(uncoveredAttOtMins / 60) : 0;
+  const normalOtHours = round25(approvedOt.normal_hours + uncoveredAttOtHours);
+  const holidayOtHours = approvedOt.holiday_hours;
+  const hasExplicitNormalOtRate = approvedOt.normal_hours > 0 && approvedOt.normal_rate > 0 && uncoveredAttOtHours === 0;
+  const hasExplicitHolidayOtRate = approvedOt.holiday_hours > 0 && approvedOt.holiday_rate > 0;
+  const normalOtRate = hasExplicitNormalOtRate ? approvedOt.normal_rate : rates.normalOtRate;
+  const holidayOtRate = hasExplicitHolidayOtRate ? approvedOt.holiday_rate : rates.holidayOtRate;
+  const pendingLedger = getPendingLedgerTotalsByType(db, emp.id, monthKey);
+  const pendingAdvancesTotal = effectivePolicy.advanceAutoDeduct ? pendingLedger.advance : 0;
+  const pendingBonusTotal = pendingLedger.bonus;
+  const pendingDeductionTotal = pendingLedger.deduction;
+  const totalBonusAmount = round25(effectivePolicy.defaultBonus + pendingBonusTotal);
+  const totalOtherDeductionsAmount = round25(effectivePolicy.defaultOtherDeduction + pendingDeductionTotal);
+  const activeLoan = getEmployeeActiveLoan(db, emp.id);
+  const defaultLoanDeduction = activeLoan ? round25(Math.min(Number(activeLoan.monthly_installment || 0), Number(activeLoan.outstanding_balance || 0))) : 0;
+  const calc = computePolicySalary({
+    salaryType: rates.salaryType,
+    baseSalary: effectiveBase,
+    policy: effectivePolicy,
+    presentDays: summary.presentDays,
+    absentDays: summary.absentDays,
+    halfDays: summary.halfDays,
+    paidLeaveDays: summary.paidLeaveDays,
+    unpaidLeaveDays: summary.unpaidLeaveDays,
+    holidayDays: summary.holidayDays,
+    totalWorkMinutes: summary.totalWorkMinutes,
+    lateDays: summary.lateDays,
+    lateMinutes: summary.totalLateMinutes,
+    normalOtHours,
+    normalOtRateOverride: hasExplicitNormalOtRate ? approvedOt.normal_rate : void 0,
+    holidayOtHours,
+    holidayOtRateOverride: hasExplicitHolidayOtRate ? approvedOt.holiday_rate : void 0,
+    bonus: totalBonusAmount,
+    otherAllowances: 0,
+    advanceAmount: pendingAdvancesTotal,
+    loanDeduction: defaultLoanDeduction,
+    otherDeductions: totalOtherDeductionsAmount,
+    manualAdjustment: 0,
+    paidAmount: 0
+  });
+  const { covered_dates: _coveredDates, ...publicApprovedOt } = approvedOt;
+  return {
+    employee_id: emp.id,
+    month: monthKey,
+    month_label: monthKeyToLabel(monthKey),
+    salary_type: rates.salaryType,
+    base_rate: effectiveBase,
+    working_days: workingDays,
+    standard_hours: effectivePolicy.standardHours,
+    summary,
+    late_records: lateRecords,
+    approved_overtime: {
+      ...publicApprovedOt,
+      normal_rate: normalOtRate,
+      holiday_rate: holidayOtRate
+    },
+    active_loan: activeLoan,
+    default_loan_deduction: defaultLoanDeduction,
+    pending_advances_total: pendingAdvancesTotal,
+    pending_bonus_total: pendingBonusTotal,
+    pending_deduction_total: pendingDeductionTotal,
+    total_bonus_amount: totalBonusAmount,
+    total_other_deductions_amount: totalOtherDeductionsAmount,
+    resolved_policy: effectivePolicy,
+    calc
+  };
+}
+function registerHrPayrollRoutes(router) {
+  router.get("/hr/users-linkable", requireAnyPermission(["employees.manage", "users.manage"]), (_req, res) => {
+    const rows = getDb().prepare(
+      `SELECT u.id, u.username, u.full_name, u.email, r.name AS role_name
+         FROM users u JOIN roles r ON r.id = u.role_id
+         WHERE u.is_active = 1
+         ORDER BY u.full_name ASC`
+    ).all();
+    res.json({ users: rows });
+  });
+  router.get("/hr/dashboard", requireAnyPermission(["dashboard.view", "employees.manage", "attendance.manage", "salaries.view"]), (req, res) => {
+    const db = getDb();
+    const rawDate = String(req.query.date || "").trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const rawMonth = String(req.query.month || "").trim();
+    const monthKey = isValidMonthKey(rawMonth) ? rawMonth : toMonthKey(date);
+    const { from, to } = getMonthDateBounds(monthKey);
+    const totalEmployees = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM employees WHERE is_active = 1`).get()?.c ?? 0
+    );
+    const dayRows = db.prepare(`SELECT status, late_minutes FROM attendance_records WHERE attendance_date = ?`).all(date);
+    let presentEmployees = 0;
+    let absentEmployees = 0;
+    let lateEmployees = 0;
+    let onLeaveEmployees = 0;
+    let halfDayEmployees = 0;
+    for (const r of dayRows) {
+      if (r.status === "Present") presentEmployees += 1;
+      else if (r.status === "Absent") absentEmployees += 1;
+      else if (r.status === "Leave") onLeaveEmployees += 1;
+      else if (r.status === "Half Day") halfDayEmployees += 1;
+      if (Number(r.late_minutes || 0) > 0) lateEmployees += 1;
+    }
+    const canSeeFinancials = hasAnyPerm2(req, ["salaries.view", "salaries.edit", "salaries.approve"]);
+    let monthlyPayroll = 0;
+    let monthlyPayrollPaid = 0;
+    let totalDeductions = 0;
+    let pendingSalaryApprovals = 0;
+    if (canSeeFinancials) {
+      const monthLabel = monthKeyToLabel(monthKey);
+      const salAgg = db.prepare(
+        `SELECT
+             COALESCE(SUM(CASE WHEN net_salary > 0 THEN net_salary ELSE amount + remaining_salary END), 0) AS total_net,
+             COALESCE(SUM(amount), 0) AS total_paid,
+             COALESCE(SUM(late_deduction + leave_deduction + other_deductions + deductions + advance_amount), 0) AS total_ded,
+             SUM(CASE WHEN COALESCE(approval_status, 'Draft') = 'Draft' THEN 1 ELSE 0 END) AS pending_approvals
+           FROM salary_payments
+           WHERE month_key = ? OR month_label = ?`
+      ).get(monthKey, monthLabel);
+      monthlyPayroll = round25(Number(salAgg?.total_net || 0));
+      monthlyPayrollPaid = round25(Number(salAgg?.total_paid || 0));
+      totalDeductions = round25(Number(salAgg?.total_ded || 0));
+      pendingSalaryApprovals = Number(salAgg?.pending_approvals || 0);
+    }
+    const otAgg = db.prepare(
+      `SELECT COALESCE(SUM(ot_amount), 0) AS amt, COALESCE(SUM(ot_hours), 0) AS hrs
+         FROM overtime_records
+         WHERE ot_date BETWEEN ? AND ? AND status = 'Approved'`
+    ).get(from, to);
+    const pendingLeaves = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM leave_requests WHERE status = 'Pending'`).get()?.c ?? 0
+    );
+    const pendingOvertime = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM overtime_records WHERE status = 'Pending'`).get()?.c ?? 0
+    );
+    res.json({
+      date,
+      month: monthKey,
+      total_employees: totalEmployees,
+      present_employees: presentEmployees,
+      absent_employees: absentEmployees,
+      late_employees: lateEmployees,
+      employees_on_leave: onLeaveEmployees,
+      half_day_employees: halfDayEmployees,
+      monthly_payroll: monthlyPayroll,
+      monthly_payroll_paid: monthlyPayrollPaid,
+      total_overtime_amount: canSeeFinancials ? round25(Number(otAgg?.amt || 0)) : 0,
+      total_overtime_hours: round25(Number(otAgg?.hrs || 0)),
+      total_deductions: totalDeductions,
+      pending_salary_approvals: pendingSalaryApprovals,
+      pending_leaves: pendingLeaves,
+      pending_overtime: pendingOvertime
+    });
+  });
+  router.get("/me/employee", (req, res) => {
+    const empId = getLinkedEmployeeId2(req);
+    if (!empId) {
+      res.status(404).json({ error: "No employee profile is linked to your user account." });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(empId);
+    const year = (/* @__PURE__ */ new Date()).getFullYear();
+    const monthKey = isValidMonthKey(String(req.query.month || "")) ? String(req.query.month) : toMonthKey();
+    const { from, to } = getMonthDateBounds(monthKey);
+    const attendance = db.prepare(`SELECT * FROM attendance_records WHERE employee_id = ? AND attendance_date BETWEEN ? AND ? ORDER BY attendance_date DESC`).all(empId, from, to);
+    const leaves = db.prepare(`SELECT * FROM leave_requests WHERE employee_id = ? ORDER BY created_at DESC LIMIT 50`).all(empId);
+    const overtime = db.prepare(`SELECT * FROM overtime_records WHERE employee_id = ? ORDER BY ot_date DESC LIMIT 50`).all(empId);
+    const salaries = db.prepare(`SELECT * FROM salary_payments WHERE employee_id = ? ORDER BY payment_date DESC, id DESC LIMIT 24`).all(empId);
+    const advances = db.prepare(`SELECT * FROM employee_advances WHERE employee_id = ? ORDER BY advance_date DESC LIMIT 24`).all(empId);
+    const leave_balances = computeLeaveBalancesForYear(db, emp, year);
+    res.json({ employee: emp, attendance, leaves, overtime, salaries, advances, leave_balances });
+  });
+  router.get("/employees/:id/settings", (req, res) => {
+    const id = parseId3(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    if (!assertSelfOrPerm2(req, res, id, ["employees.manage", "settings.manage", "salaries.view", "salaries.edit"])) return;
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const globals = extractGlobalPayrollSettings(getSettingsMap2());
+    const resolved = resolveEmployeePolicy(emp, globals);
+    res.json({
+      employee: sanitizeEmployeeRow(emp, req.authUser),
+      global_defaults: globals,
+      resolved_policy: resolved
+    });
+  });
+  router.put(
+    "/employees/:id/settings",
+    requireAnyPermission(["employees.manage", "settings.manage", "salaries.edit"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid employee ID" });
+        return;
+      }
+      const parsed = employeePolicySettingsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid employee policy settings." });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Employee not found" });
+        return;
+      }
+      const d = parsed.data;
+      const canEditSalary = hasAnyPerm2(req, ["salaries.edit", "salaries.approve", "employees.manage"]);
+      const nextSalary = canEditSalary && d.monthly_salary !== void 0 ? d.monthly_salary : Number(existing.monthly_salary || 0);
+      const nextSalaryType = canEditSalary && d.salary_type ? d.salary_type : String(existing.salary_type || "Monthly");
+      const customPolicy = d.custom_policy_enabled ? 1 : 0;
+      const customSchedule = d.custom_schedule_enabled ? 1 : 0;
+      db.prepare(
+        `UPDATE employees SET
+           monthly_salary = ?,
+           salary_type = ?,
+           linked_user_id = ?,
+           custom_schedule_enabled = ?,
+           shift_start_time = ?,
+           shift_end_time = ?,
+           break_duration_minutes = ?,
+           grace_period_minutes = ?,
+           standard_working_hours = ?,
+           custom_policy_enabled = ?,
+           weekly_holidays = ?,
+           working_days_per_month = ?,
+           overtime_divisor = ?,
+           late_deduction_divisor = ?,
+           paid_leave_deducts_salary = ?,
+           unpaid_leave_deducts_daily = ?,
+           late_deduction_mode = ?,
+           late_rate_per_minute = ?,
+           late_rate_per_hour = ?,
+           repeated_late_count = ?,
+           repeated_late_penalty_days = ?,
+           overtime_normal_multiplier = ?,
+           overtime_holiday_multiplier = ?,
+           overtime_normal_rate = ?,
+           overtime_holiday_rate = ?,
+           casual_leave_quota = ?,
+           sick_leave_quota = ?,
+           annual_leave_quota = ?,
+           half_day_deduction_factor = ?,
+           default_bonus = ?,
+           default_other_deduction = ?
+         WHERE id = ?`
+      ).run(
+        nextSalary,
+        nextSalaryType,
+        d.linked_user_id !== void 0 ? d.linked_user_id : existing.linked_user_id !== void 0 && existing.linked_user_id !== null ? Number(existing.linked_user_id) : null,
+        customSchedule,
+        customSchedule ? d.shift_start_time : "",
+        customSchedule ? d.shift_end_time : "",
+        customSchedule ? d.break_duration_minutes : null,
+        customSchedule ? d.grace_period_minutes : null,
+        customSchedule ? d.standard_working_hours : null,
+        customPolicy,
+        customPolicy ? d.weekly_holidays : null,
+        customPolicy ? d.working_days_per_month : null,
+        customPolicy ? d.overtime_divisor : null,
+        customPolicy ? d.late_deduction_divisor : null,
+        customPolicy ? d.paid_leave_deducts_salary : null,
+        customPolicy ? d.unpaid_leave_deducts_daily : null,
+        customPolicy ? d.late_deduction_mode : null,
+        customPolicy ? d.late_rate_per_minute : null,
+        customPolicy ? d.late_rate_per_hour : null,
+        customPolicy ? d.repeated_late_count : null,
+        customPolicy ? d.repeated_late_penalty_days : null,
+        customPolicy ? d.overtime_normal_multiplier : null,
+        customPolicy ? d.overtime_holiday_multiplier : null,
+        customPolicy ? d.overtime_normal_rate : null,
+        customPolicy ? d.overtime_holiday_rate : null,
+        customPolicy ? d.casual_leave_quota : null,
+        customPolicy ? d.sick_leave_quota : null,
+        customPolicy ? d.annual_leave_quota : null,
+        customPolicy ? d.half_day_deduction_factor : null,
+        customPolicy ? d.default_bonus : null,
+        customPolicy ? d.default_other_deduction : null,
+        id
+      );
+      if (req.authUser) {
+        writeAuditLog(
+          req.authUser,
+          "UPDATE",
+          "EmployeePolicy",
+          String(existing.employee_code),
+          `Updated individual settings for ${String(existing.full_name)} (Salary: ${Number(existing.monthly_salary)} -> ${nextSalary} ${nextSalaryType}, CustomPolicy: ${customPolicy ? "On" : "Inherit"}, CustomSchedule: ${customSchedule ? "On" : "Inherit"}${d.reason ? `, Reason: ${d.reason}` : ""})`
+        );
+      }
+      const updated = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      res.json({
+        employee: sanitizeEmployeeRow(updated, req.authUser),
+        resolved_policy: resolveEmployeePolicy(updated, globals)
+      });
+    }
+  );
+  router.get("/employees/:id/unified-history", (req, res) => {
+    const id = parseId3(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    if (!assertSelfOrPerm2(req, res, id, ["employees.manage", "attendance.manage", "leaves.manage", "overtime.manage", "salaries.view"])) return;
+    const db = getDb();
+    const emp = db.prepare(`SELECT id, employee_code, full_name FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const events = [];
+    const profileLogs = db.prepare(`SELECT * FROM employee_profile_logs WHERE employee_id = ? ORDER BY edited_at DESC, id DESC LIMIT 100`).all(id);
+    for (const pl of profileLogs) {
+      let changes = [];
+      try {
+        const parsed = JSON.parse(String(pl.changes_json || "[]"));
+        if (Array.isArray(parsed)) changes = parsed;
+      } catch {
+        changes = [];
+      }
+      const oldSummary = changes.map((c) => `${c.label || "Field"}: ${c.old_value ?? "\u2014"}`).join(" \xB7 ");
+      const newSummary = changes.map((c) => `${c.label || "Field"}: ${c.new_value ?? "\u2014"}`).join(" \xB7 ");
+      events.push({
+        id: `prof-${pl.id}`,
+        category: "profile",
+        action: String(pl.action || "PROFILE_UPDATE").replace(/_/g, " "),
+        title: `Profile Change (${changes.length || 1} field${changes.length === 1 ? "" : "s"})`,
+        old_value: oldSummary || void 0,
+        new_value: newSummary || void 0,
+        admin_name: String(pl.edited_by || "system"),
+        date: String(pl.edited_at || ""),
+        reason: String(pl.reason || "")
+      });
+    }
+    const salLogs = db.prepare(`SELECT * FROM salary_adjustment_logs WHERE employee_id = ? ORDER BY edited_at DESC LIMIT 80`).all(id);
+    for (const s of salLogs) {
+      events.push({
+        id: `sal-${s.id}`,
+        category: "salary",
+        action: String(s.action || "UPDATE"),
+        title: `Payroll ${String(s.month_label || "")}`,
+        old_value: `Net ${s.previous_net_salary}, Late ${s.previous_late_deduction}, OT ${s.previous_ot_amount}`,
+        new_value: `Net ${s.new_net_salary}, Late ${s.new_late_deduction}, OT ${s.new_ot_amount}`,
+        admin_name: String(s.edited_by || "system"),
+        date: String(s.edited_at || ""),
+        reason: String(s.reason || "")
+      });
+    }
+    const attLogs = db.prepare(`SELECT * FROM attendance_edit_logs WHERE employee_id = ? ORDER BY edited_at DESC LIMIT 80`).all(id);
+    for (const a of attLogs) {
+      events.push({
+        id: `att-${a.id}`,
+        category: "attendance",
+        action: "EDIT",
+        title: `Attendance ${String(a.attendance_date || "")}`,
+        old_value: `${String(a.previous_status || "\u2014")} (${String(a.previous_check_in || "\u2014")} - ${String(a.previous_check_out || "\u2014")})`,
+        new_value: `${String(a.new_status || "\u2014")} (${String(a.new_check_in || "\u2014")} - ${String(a.new_check_out || "\u2014")})`,
+        admin_name: String(a.edited_by || "system"),
+        date: String(a.edited_at || ""),
+        reason: String(a.reason || "")
+      });
+    }
+    const leaves = db.prepare(`SELECT * FROM leave_requests WHERE employee_id = ? ORDER BY updated_at DESC LIMIT 50`).all(id);
+    for (const l of leaves) {
+      events.push({
+        id: `lv-${l.id}`,
+        category: "leave",
+        action: String(l.status || "Pending").toUpperCase(),
+        title: `${String(l.leave_category)} Leave (${String(l.start_date)} to ${String(l.end_date)})`,
+        old_value: `${Number(l.total_days)} day(s) \xB7 ${String(l.pay_type)}`,
+        new_value: String(l.status),
+        admin_name: String(l.approved_by || l.created_by || "system"),
+        date: String(l.approved_at || l.updated_at || l.created_at || ""),
+        reason: String(l.rejection_reason || l.reason || "")
+      });
+    }
+    const ots = db.prepare(`SELECT * FROM overtime_records WHERE employee_id = ? ORDER BY updated_at DESC LIMIT 50`).all(id);
+    for (const o of ots) {
+      events.push({
+        id: `ot-${o.id}`,
+        category: "overtime",
+        action: String(o.status || "Pending").toUpperCase(),
+        title: `Overtime ${String(o.ot_date)} (${String(o.day_type)})`,
+        old_value: `${Number(o.ot_hours)}h @ ${Number(o.ot_rate)}`,
+        new_value: `${Number(o.ot_amount)} (${String(o.status)})`,
+        admin_name: String(o.approved_by || o.created_by || "system"),
+        date: String(o.approved_at || o.updated_at || o.created_at || ""),
+        reason: String(o.notes || "")
+      });
+    }
+    const policyAudits = db.prepare(
+      `SELECT * FROM audit_logs
+         WHERE entity_type IN ('EmployeePolicy', 'EmployeeSchedule', 'Employee', 'EmployeeAdvance')
+           AND (entity_id = ? OR entity_id LIKE ?)
+         ORDER BY created_at DESC LIMIT 50`
+    ).all(emp.employee_code, `${emp.id}-%`);
+    for (const p of policyAudits) {
+      events.push({
+        id: `aud-${p.id}`,
+        category: String(p.entity_type) === "EmployeeAdvance" ? "advance" : "settings",
+        action: String(p.action || "UPDATE"),
+        title: `${String(p.entity_type)}`,
+        new_value: String(p.details || ""),
+        admin_name: String(p.username || "system"),
+        date: String(p.created_at || ""),
+        reason: ""
+      });
+    }
+    const loanTxs = db.prepare(
+      `SELECT t.*, l.loan_code
+         FROM employee_loan_transactions t
+         JOIN employee_loans l ON l.id = t.loan_id
+         WHERE t.employee_id = ?
+         ORDER BY t.tx_date DESC, t.id DESC
+         LIMIT 60`
+    ).all(id);
+    for (const lt of loanTxs) {
+      events.push({
+        id: `loan-${lt.id}`,
+        category: "loan",
+        action: String(lt.tx_type || "LOAN"),
+        title: `${String(lt.tx_type)} (${String(lt.loan_code || "")})`,
+        old_value: `${Number(lt.amount || 0)} \xB7 ${String(lt.payment_method || "Cash")}`,
+        new_value: `Balance: ${Number(lt.balance_after || 0)}${Number(lt.is_reversed || 0) === 1 ? " [Reversed]" : ""}`,
+        admin_name: String(lt.created_by || "system"),
+        date: String(lt.tx_date || lt.created_at || ""),
+        reason: String(lt.description || lt.notes || "")
+      });
+    }
+    events.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    res.json({ events });
+  });
+  router.get("/employees/:id/leave-balances", (req, res) => {
+    const id = parseId3(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    if (!assertSelfOrPerm2(req, res, id, ["employees.manage", "attendance.manage", "leaves.manage", "salaries.view"])) return;
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const yearRaw = Number(req.query.year || (/* @__PURE__ */ new Date()).getFullYear());
+    const year = Number.isInteger(yearRaw) && yearRaw >= 2e3 && yearRaw <= 2100 ? yearRaw : (/* @__PURE__ */ new Date()).getFullYear();
+    res.json({ balances: computeLeaveBalancesForYear(db, emp, year) });
+  });
+  router.get("/leaves", (req, res) => {
+    const db = getDb();
+    const empIdParam = parseId3(req.query.employee_id);
+    const statusParam = String(req.query.status || "").trim();
+    const canManage = hasAnyPerm2(req, ["employees.manage", "attendance.manage", "leaves.manage", "salaries.view"]);
+    const conditions = [];
+    const params = [];
+    if (!canManage) {
+      const linkedId = getLinkedEmployeeId2(req);
+      if (!linkedId) {
+        res.status(403).json({ error: "Permission denied." });
+        return;
+      }
+      conditions.push(`lr.employee_id = ?`);
+      params.push(linkedId);
+    } else if (empIdParam) {
+      conditions.push(`lr.employee_id = ?`);
+      params.push(empIdParam);
+    }
+    if (statusParam && statusParam !== "all") {
+      conditions.push(`lr.status = ?`);
+      params.push(statusParam);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const leaves = db.prepare(
+      `SELECT lr.*, e.employee_code, e.full_name AS employee_name, e.designation, e.department
+         FROM leave_requests lr
+         JOIN employees e ON e.id = lr.employee_id
+         ${where}
+         ORDER BY lr.start_date DESC, lr.id DESC
+         LIMIT 500`
+    ).all(...params);
+    res.json({ leaves });
+  });
+  router.post("/leaves", (req, res) => {
+    const parsed = leaveRequestCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid leave request." });
+      return;
+    }
+    const d = parsed.data;
+    const canManage = hasAnyPerm2(req, ["leaves.manage", "employees.manage", "attendance.manage"]);
+    if (!canManage) {
+      const linkedId = getLinkedEmployeeId2(req);
+      if (!linkedId || linkedId !== d.employee_id) {
+        res.status(403).json({ error: "Permission denied: you can only submit leaves for yourself." });
+        return;
+      }
+    }
+    if (d.end_date < d.start_date) {
+      res.status(400).json({ error: "End date cannot be before start date." });
+      return;
+    }
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(d.employee_id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const dates = enumerateDatesInclusive(d.start_date, d.end_date);
+    const totalDays = d.leave_category === "Half-Day" ? 0.5 : d.total_days !== void 0 ? round25(d.total_days) : dates.length;
+    const payType = leaveCategoryPayType(d.leave_category);
+    const finalStatus = canManage && d.status ? d.status : "Pending";
+    const actor = req.authUser?.username || "system";
+    const created = withTransaction((tx) => {
+      const info = tx.prepare(
+        `INSERT INTO leave_requests (
+             employee_id, leave_category, pay_type, start_date, end_date, total_days,
+             reason, status, approved_by, approved_at, created_by
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        d.employee_id,
+        d.leave_category,
+        payType,
+        d.start_date,
+        d.end_date,
+        totalDays,
+        d.reason,
+        finalStatus,
+        finalStatus === "Approved" ? actor : "",
+        finalStatus === "Approved" ? (/* @__PURE__ */ new Date()).toISOString() : null,
+        actor
+      );
+      const leaveId = Number(info.lastInsertRowid);
+      if (finalStatus === "Approved") {
+        syncLeaveToAttendance(tx, d.employee_id, d.leave_category, payType, dates, d.reason, actor);
+      }
+      return tx.prepare(`SELECT * FROM leave_requests WHERE id = ?`).get(leaveId);
+    });
+    if (req.authUser) {
+      writeAuditLog(
+        req.authUser,
+        "CREATE",
+        "LeaveRequest",
+        `${d.employee_id}-${d.start_date}`,
+        `${d.leave_category} leave (${totalDays}d, ${payType}) for ${emp.full_name} [${finalStatus}]`
+      );
+    }
+    res.status(201).json({ leave: created });
+  });
+  function syncLeaveToAttendance(tx, employeeId, leaveCategory, payType, dates, reason, actor) {
+    const attStatus = leaveCategory === "Half-Day" ? "Half Day" : "Leave";
+    const attLeaveType = leaveCategory === "Half-Day" ? "None" : payType;
+    const upsert = tx.prepare(
+      `INSERT INTO attendance_records (
+         employee_id, attendance_date, status, leave_type, check_in, check_out,
+         late_minutes, early_departure_minutes, overtime_minutes, work_minutes, break_minutes,
+         is_manual_edit, last_edited_by, last_edited_at, edit_reason, notes, marked_by, updated_at
+       ) VALUES (?, ?, ?, ?, '', '', 0, 0, 0, 0, 0, 1, ?, datetime('now'), ?, ?, ?, datetime('now'))
+       ON CONFLICT(employee_id, attendance_date) DO UPDATE SET
+         status = excluded.status,
+         leave_type = excluded.leave_type,
+         notes = excluded.notes,
+         is_manual_edit = 1,
+         last_edited_by = excluded.last_edited_by,
+         last_edited_at = datetime('now'),
+         edit_reason = excluded.edit_reason,
+         updated_at = datetime('now')`
+    );
+    const noteText = `${leaveCategory} Leave${reason ? ` \u2014 ${reason}` : ""}`;
+    for (const dt of dates) {
+      upsert.run(employeeId, dt, attStatus, attLeaveType, actor, "Approved leave sync", noteText, actor);
+    }
+  }
+  router.put(
+    "/leaves/:id/status",
+    requireAnyPermission(["leaves.manage", "employees.manage", "attendance.manage"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid leave request ID" });
+        return;
+      }
+      const parsed = leaveRequestActionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid status action." });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM leave_requests WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Leave request not found" });
+        return;
+      }
+      const dates = enumerateDatesInclusive(existing.start_date, existing.end_date);
+      const lockedMonth = dates.map((d) => toMonthKey(d)).find((mk) => isMonthLockedForEmployee(db, existing.employee_id, mk));
+      if (lockedMonth) {
+        res.status(409).json({ error: `Cannot update leave: payroll for ${monthKeyToLabel(lockedMonth)} is locked.` });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      withTransaction((tx) => {
+        tx.prepare(
+          `UPDATE leave_requests
+           SET status = ?, approved_by = ?, approved_at = datetime('now'), rejection_reason = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(parsed.data.status, actor, parsed.data.rejection_reason || "", id);
+        if (parsed.data.status === "Approved") {
+          syncLeaveToAttendance(tx, existing.employee_id, existing.leave_category, existing.pay_type, dates, existing.reason, actor);
+        } else if (parsed.data.status === "Rejected" && existing.status === "Approved") {
+          const delStmt = tx.prepare(
+            `DELETE FROM attendance_records WHERE employee_id = ? AND attendance_date = ? AND edit_reason = 'Approved leave sync'`
+          );
+          for (const dt of dates) delStmt.run(existing.employee_id, dt);
+        }
+      });
+      if (req.authUser) {
+        writeAuditLog(
+          req.authUser,
+          "UPDATE",
+          "LeaveRequest",
+          `${existing.employee_id}-${id}`,
+          `${parsed.data.status} ${existing.leave_category} leave (${existing.start_date} to ${existing.end_date})${parsed.data.rejection_reason ? ` \u2014 ${parsed.data.rejection_reason}` : ""}`
+        );
+      }
+      res.json({ leave: db.prepare(`SELECT * FROM leave_requests WHERE id = ?`).get(id) });
+    }
+  );
+  router.delete(
+    "/leaves/:id",
+    requireAnyPermission(["leaves.manage", "employees.manage", "attendance.manage"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid leave request ID" });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM leave_requests WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Leave request not found" });
+        return;
+      }
+      const dates = enumerateDatesInclusive(existing.start_date, existing.end_date);
+      if (existing.status === "Approved") {
+        const lockedMonth = dates.map((d) => toMonthKey(d)).find((mk) => isMonthLockedForEmployee(db, existing.employee_id, mk));
+        if (lockedMonth) {
+          res.status(409).json({ error: `Cannot delete approved leave: payroll for ${monthKeyToLabel(lockedMonth)} is locked.` });
+          return;
+        }
+      }
+      withTransaction((tx) => {
+        if (existing.status === "Approved") {
+          const delStmt = tx.prepare(
+            `DELETE FROM attendance_records WHERE employee_id = ? AND attendance_date = ? AND edit_reason = 'Approved leave sync'`
+          );
+          for (const dt of dates) delStmt.run(existing.employee_id, dt);
+        }
+        tx.prepare(`DELETE FROM leave_requests WHERE id = ?`).run(id);
+      });
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "DELETE", "LeaveRequest", `${existing.employee_id}-${id}`, `Deleted ${existing.leave_category} leave (${existing.start_date})`);
+      }
+      res.json({ ok: true });
+    }
+  );
+  router.get("/overtime", (req, res) => {
+    const db = getDb();
+    const empIdParam = parseId3(req.query.employee_id);
+    const monthParam = String(req.query.month || "").trim();
+    const statusParam = String(req.query.status || "").trim();
+    const canManage = hasAnyPerm2(req, ["overtime.manage", "employees.manage", "attendance.manage", "salaries.view"]);
+    const conditions = [];
+    const params = [];
+    if (!canManage) {
+      const linkedId = getLinkedEmployeeId2(req);
+      if (!linkedId) {
+        res.status(403).json({ error: "Permission denied." });
+        return;
+      }
+      conditions.push(`o.employee_id = ?`);
+      params.push(linkedId);
+    } else if (empIdParam) {
+      conditions.push(`o.employee_id = ?`);
+      params.push(empIdParam);
+    }
+    if (isValidMonthKey(monthParam)) {
+      const { from, to } = getMonthDateBounds(monthParam);
+      conditions.push(`o.ot_date BETWEEN ? AND ?`);
+      params.push(from, to);
+    }
+    if (statusParam && statusParam !== "all") {
+      conditions.push(`o.status = ?`);
+      params.push(statusParam);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const records = db.prepare(
+      `SELECT o.*, e.employee_code, e.full_name AS employee_name, e.designation, e.department
+         FROM overtime_records o
+         JOIN employees e ON e.id = o.employee_id
+         ${where}
+         ORDER BY o.ot_date DESC, o.id DESC
+         LIMIT 500`
+    ).all(...params);
+    res.json({ records });
+  });
+  router.post(
+    "/overtime/sync",
+    requireAnyPermission(["overtime.manage", "employees.manage", "attendance.manage"]),
+    (req, res) => {
+      const monthKey = isValidMonthKey(String(req.body?.month || "")) ? String(req.body.month) : toMonthKey();
+      const empIdFilter = parseId3(req.body?.employee_id);
+      const { from, to } = getMonthDateBounds(monthKey);
+      const db = getDb();
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      const emps = empIdFilter ? db.prepare(`SELECT * FROM employees WHERE id = ?`).all(empIdFilter) : db.prepare(`SELECT * FROM employees WHERE is_active = 1`).all();
+      let synced = 0;
+      const actor = req.authUser?.username || "system";
+      withTransaction((tx) => {
+        for (const emp of emps) {
+          const policy = resolveEmployeePolicy(emp, globals);
+          const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, Number(emp.monthly_salary || 0), policy);
+          const attRows = tx.prepare(
+            `SELECT * FROM attendance_records
+               WHERE employee_id = ? AND attendance_date BETWEEN ? AND ?`
+          ).all(emp.id, from, to);
+          for (const rec of attRows) {
+            const otDate = String(rec.attendance_date);
+            const metrics = calculateDailyAttendanceMetrics({
+              checkIn: String(rec.check_in || ""),
+              checkOut: String(rec.check_out || ""),
+              schedule: policy,
+              currentStatus: String(rec.status || "Present")
+            });
+            const otMins = Number(rec.is_manual_edit || 0) === 1 && Number(rec.overtime_minutes || 0) > 0 ? Number(rec.overtime_minutes || 0) : metrics.overtimeMinutes;
+            if (otMins <= 0) continue;
+            const isHoliday = String(rec.status) === "Holiday" || isWeeklyHoliday(otDate, policy.weeklyHolidays);
+            const dayType = isHoliday ? "Holiday" : "Normal";
+            const otHours = round25(otMins / 60);
+            const otRate = isHoliday ? rates.holidayOtRate : rates.normalOtRate;
+            const otAmount = round25(otHours * otRate);
+            const existing = tx.prepare(`SELECT id, status FROM overtime_records WHERE employee_id = ? AND ot_date = ? AND source = 'Attendance'`).get(emp.id, otDate);
+            if (!existing) {
+              tx.prepare(
+                `INSERT INTO overtime_records (
+                   employee_id, ot_date, day_type, ot_hours, ot_rate, ot_amount, source, status, notes, created_by
+                 ) VALUES (?, ?, ?, ?, ?, ?, 'Attendance', ?, ?, ?)`
+              ).run(
+                emp.id,
+                otDate,
+                dayType,
+                otHours,
+                otRate,
+                otAmount,
+                policy.overtimeRequireApproval ? "Pending" : "Approved",
+                `Synced from attendance (${otMins} min)`,
+                actor
+              );
+              synced += 1;
+            } else if (existing.status === "Pending") {
+              tx.prepare(
+                `UPDATE overtime_records
+                 SET day_type = ?, ot_hours = ?, ot_rate = ?, ot_amount = ?, updated_at = datetime('now')
+                 WHERE id = ?`
+              ).run(dayType, otHours, otRate, otAmount, existing.id);
+              synced += 1;
+            }
+          }
+        }
+      });
+      if (req.authUser && synced > 0) {
+        writeAuditLog(req.authUser, "SYNC", "OvertimeRecord", monthKey, `Synced ${synced} attendance overtime record(s) for ${monthKey}`);
+      }
+      res.json({ synced, month: monthKey });
+    }
+  );
+  router.post(
+    "/overtime",
+    requireAnyPermission(["overtime.manage", "employees.manage", "attendance.manage"]),
+    (req, res) => {
+      const parsed = overtimeRecordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid overtime entry." });
+        return;
+      }
+      const d = parsed.data;
+      const db = getDb();
+      const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(d.employee_id);
+      if (!emp) {
+        res.status(404).json({ error: "Employee not found" });
+        return;
+      }
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      const policy = resolveEmployeePolicy(emp, globals);
+      const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, Number(emp.monthly_salary || 0), policy);
+      const hasCustomRate = d.ot_rate !== null && d.ot_rate !== void 0 && d.ot_rate >= 0;
+      const otRate = hasCustomRate ? round25(d.ot_rate) : d.day_type === "Holiday" ? rates.holidayOtRate : rates.normalOtRate;
+      const otAmount = round25(d.ot_hours * otRate);
+      const status = d.status || (policy.overtimeRequireApproval ? "Pending" : "Approved");
+      const actor = req.authUser?.username || "system";
+      try {
+        const info = db.prepare(
+          `INSERT INTO overtime_records (
+               employee_id, ot_date, day_type, ot_hours, ot_rate, ot_amount, source, status, notes, approved_by, approved_at, created_by
+             ) VALUES (?, ?, ?, ?, ?, ?, 'Manual', ?, ?, ?, ?, ?)`
+        ).run(
+          d.employee_id,
+          d.ot_date,
+          d.day_type,
+          d.ot_hours,
+          otRate,
+          otAmount,
+          status,
+          d.notes,
+          status === "Approved" ? actor : "",
+          status === "Approved" ? (/* @__PURE__ */ new Date()).toISOString() : null,
+          actor
+        );
+        if (req.authUser) {
+          writeAuditLog(
+            req.authUser,
+            "CREATE",
+            "OvertimeRecord",
+            `${d.employee_id}-${d.ot_date}`,
+            `Added ${d.day_type} OT: ${d.ot_hours}h @ ${otRate} = ${otAmount} (${status})`
+          );
+        }
+        res.status(201).json({ record: db.prepare(`SELECT * FROM overtime_records WHERE id = ?`).get(Number(info.lastInsertRowid)) });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("UNIQUE")) {
+          res.status(409).json({ error: "A manual overtime entry already exists for this employee on that date. Edit the existing record instead." });
+          return;
+        }
+        res.status(500).json({ error: "Failed to save overtime record." });
+      }
+    }
+  );
+  router.put(
+    "/overtime/:id",
+    requireAnyPermission(["overtime.manage", "employees.manage", "attendance.manage"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid overtime ID" });
+        return;
+      }
+      const parsed = overtimeRecordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid overtime entry." });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM overtime_records WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Overtime record not found" });
+        return;
+      }
+      const empId = Number(existing.employee_id);
+      if (isMonthLockedForEmployee(db, empId, toMonthKey(String(existing.ot_date)))) {
+        res.status(409).json({ error: "Cannot edit overtime: payroll for this month is locked." });
+        return;
+      }
+      const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(empId);
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      const policy = resolveEmployeePolicy(emp, globals);
+      const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, Number(emp.monthly_salary || 0), policy);
+      const d = parsed.data;
+      const otRate = d.ot_rate !== null && d.ot_rate !== void 0 && d.ot_rate >= 0 ? round25(d.ot_rate) : d.day_type === "Holiday" ? rates.holidayOtRate : rates.normalOtRate;
+      const otAmount = round25(d.ot_hours * otRate);
+      db.prepare(
+        `UPDATE overtime_records
+         SET ot_date = ?, day_type = ?, ot_hours = ?, ot_rate = ?, ot_amount = ?, notes = ?, status = COALESCE(?, status), updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(d.ot_date, d.day_type, d.ot_hours, otRate, otAmount, d.notes, d.status ?? null, id);
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "UPDATE", "OvertimeRecord", `${empId}-${id}`, `Updated OT ${d.ot_date}: ${d.ot_hours}h @ ${otRate} = ${otAmount}`);
+      }
+      res.json({ record: db.prepare(`SELECT * FROM overtime_records WHERE id = ?`).get(id) });
+    }
+  );
+  router.put(
+    "/overtime/:id/status",
+    requireAnyPermission(["overtime.manage", "employees.manage", "salaries.approve"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid overtime ID" });
+        return;
+      }
+      const parsed = overtimeActionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid status." });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM overtime_records WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Overtime record not found" });
+        return;
+      }
+      const empId = Number(existing.employee_id);
+      if (isMonthLockedForEmployee(db, empId, toMonthKey(String(existing.ot_date)))) {
+        res.status(409).json({ error: "Cannot modify overtime status: payroll for this month is locked." });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      db.prepare(
+        `UPDATE overtime_records
+         SET status = ?, approved_by = ?, approved_at = datetime('now'),
+             notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(parsed.data.status, actor, parsed.data.notes, parsed.data.notes, id);
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "UPDATE", "OvertimeRecord", `${empId}-${id}`, `${parsed.data.status} OT for ${String(existing.ot_date)} (${Number(existing.ot_amount)})`);
+      }
+      res.json({ record: db.prepare(`SELECT * FROM overtime_records WHERE id = ?`).get(id) });
+    }
+  );
+  router.delete(
+    "/overtime/:id",
+    requireAnyPermission(["overtime.manage", "employees.manage", "attendance.manage"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid overtime ID" });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM overtime_records WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Overtime record not found" });
+        return;
+      }
+      if (isMonthLockedForEmployee(db, Number(existing.employee_id), toMonthKey(String(existing.ot_date)))) {
+        res.status(409).json({ error: "Cannot delete overtime: payroll for this month is locked." });
+        return;
+      }
+      db.prepare(`DELETE FROM overtime_records WHERE id = ?`).run(id);
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "DELETE", "OvertimeRecord", `${existing.employee_id}-${id}`, `Deleted OT ${String(existing.ot_date)}`);
+      }
+      res.json({ ok: true });
+    }
+  );
+  router.get("/advances", (req, res) => {
+    const db = getDb();
+    const empIdParam = parseId3(req.query.employee_id);
+    const canManage = hasAnyPerm2(req, ["salaries.view", "salaries.edit", "employees.manage"]);
+    const conditions = [];
+    const params = [];
+    if (!canManage) {
+      const linkedId = getLinkedEmployeeId2(req);
+      if (!linkedId) {
+        res.status(403).json({ error: "Permission denied." });
+        return;
+      }
+      conditions.push(`a.employee_id = ?`);
+      params.push(linkedId);
+    } else if (empIdParam) {
+      conditions.push(`a.employee_id = ?`);
+      params.push(empIdParam);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const advances = db.prepare(
+      `SELECT a.*, e.employee_code, e.full_name AS employee_name
+         FROM employee_advances a JOIN employees e ON e.id = a.employee_id
+         ${where}
+         ORDER BY a.advance_date DESC, a.id DESC LIMIT 300`
+    ).all(...params);
+    res.json({ advances });
+  });
+  router.post(
+    "/advances",
+    requireAnyPermission(["salaries.edit", "salaries.approve", "employees.manage"]),
+    (req, res) => {
+      const parsed = employeeAdvanceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid advance request." });
+        return;
+      }
+      const d = parsed.data;
+      const db = getDb();
+      const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(d.employee_id);
+      if (!emp) {
+        res.status(404).json({ error: "Employee not found" });
+        return;
+      }
+      const entryType = d.entry_type || "Advance";
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      if (entryType === "Advance") {
+        if (!globals.advanceSalaryEnabled) {
+          res.status(400).json({ error: "Advance salary is currently disabled in Employee Settings." });
+          return;
+        }
+        const maxAllowed = emp.salary_type === "Monthly" && globals.advanceMaxPercent > 0 ? round25(Number(emp.monthly_salary || 0) * globals.advanceMaxPercent / 100) : Infinity;
+        if (d.amount > maxAllowed) {
+          res.status(400).json({ error: `Advance exceeds the configured limit of ${globals.advanceMaxPercent}% (${maxAllowed}).` });
+          return;
+        }
+      }
+      const monthKey = isValidMonthKey(d.month_key) ? d.month_key : toMonthKey(d.advance_date);
+      const actor = req.authUser?.username || "system";
+      const info = db.prepare(
+        `INSERT INTO employee_advances (
+             employee_id, advance_date, month_key, entry_type, amount, payment_method, status, reason, approved_by, created_by
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        d.employee_id,
+        d.advance_date,
+        monthKey,
+        entryType,
+        d.amount,
+        d.payment_method,
+        d.status,
+        d.reason,
+        d.status === "Approved" ? actor : "",
+        actor
+      );
+      if (req.authUser) {
+        writeAuditLog(
+          req.authUser,
+          "CREATE",
+          "EmployeeAdvance",
+          `${d.employee_id}-${monthKey}`,
+          `Recorded ${entryType} ${d.amount} for ${emp.full_name} (${d.advance_date}${d.reason ? ` \u2014 ${d.reason}` : ""})`
+        );
+      }
+      res.status(201).json({ advance: db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(Number(info.lastInsertRowid)) });
+    }
+  );
+  router.put(
+    "/advances/:id",
+    requireAnyPermission(["salaries.edit", "salaries.approve", "employees.manage"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid entry ID" });
+        return;
+      }
+      const parsed = employeeAdvanceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid entry details." });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Entry not found" });
+        return;
+      }
+      if (existing.deducted_in_salary_id) {
+        res.status(409).json({ error: "Cannot edit an entry that has already been settled in payroll." });
+        return;
+      }
+      const d = parsed.data;
+      const entryType = d.entry_type || String(existing.entry_type || "Advance");
+      const monthKey = isValidMonthKey(d.month_key) ? d.month_key : toMonthKey(d.advance_date);
+      db.prepare(
+        `UPDATE employee_advances
+         SET advance_date = ?, month_key = ?, entry_type = ?, amount = ?, payment_method = ?, status = ?, reason = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(d.advance_date, monthKey, entryType, d.amount, d.payment_method, d.status, d.reason, id);
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "UPDATE", "EmployeeAdvance", `${existing.employee_id}-${id}`, `Updated ${entryType} to ${d.amount} (${d.advance_date})`);
+      }
+      res.json({ advance: db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(id) });
+    }
+  );
+  router.delete(
+    "/advances/:id",
+    requireAnyPermission(["salaries.edit", "salaries.approve", "employees.manage"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid advance ID" });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Advance not found" });
+        return;
+      }
+      if (existing.deducted_in_salary_id) {
+        res.status(409).json({ error: "Cannot delete an advance that has already been deducted in payroll." });
+        return;
+      }
+      db.prepare(`DELETE FROM employee_advances WHERE id = ?`).run(id);
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "DELETE", "EmployeeAdvance", `${existing.employee_id}-${id}`, `Deleted advance of ${Number(existing.amount)}`);
+      }
+      res.json({ ok: true });
+    }
+  );
+  router.get("/employees/:id/ledger", (req, res) => {
+    const id = parseId3(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    if (!assertSelfOrPerm2(req, res, id, ["employees.manage", "attendance.manage", "salaries.view", "salaries.edit"])) return;
+    const rawMonth = String(req.query.month || "").trim();
+    const monthKey = isValidMonthKey(rawMonth) ? rawMonth : toMonthKey();
+    const { from, to } = getMonthDateBounds(monthKey);
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const globals = extractGlobalPayrollSettings(getSettingsMap2());
+    const policy = resolveEmployeePolicy(emp, globals);
+    const attendance = db.prepare(
+      `SELECT id, attendance_date, status, leave_type, check_in, check_out,
+                late_minutes, overtime_minutes, work_minutes, is_manual_edit, notes
+         FROM attendance_records
+         WHERE employee_id = ? AND attendance_date BETWEEN ? AND ?
+         ORDER BY attendance_date ASC`
+    ).all(id, from, to);
+    const overtimeRecords = db.prepare(
+      `SELECT id, ot_date, day_type, ot_hours, ot_rate, ot_amount, source, status, notes
+         FROM overtime_records
+         WHERE employee_id = ? AND ot_date BETWEEN ? AND ?
+         ORDER BY ot_date ASC, id ASC`
+    ).all(id, from, to);
+    const advances = db.prepare(
+      `SELECT id, advance_date, month_key, COALESCE(entry_type, 'Advance') AS entry_type,
+                amount, payment_method, status, reason, deducted_in_salary_id
+         FROM employee_advances
+         WHERE employee_id = ? AND (month_key = ? OR substr(advance_date, 1, 7) = ?)
+         ORDER BY advance_date ASC, id ASC`
+    ).all(id, monthKey, monthKey);
+    const salaryPayments = db.prepare(
+      `SELECT id, month_key, month_label, payment_date, amount, payment_method, status, notes
+         FROM salary_payments
+         WHERE employee_id = ? AND (month_key = ? OR substr(payment_date, 1, 7) = ?)
+         ORDER BY payment_date ASC, id ASC`
+    ).all(id, monthKey, monthKey);
+    const ledger = buildEmployeeDailyLedger({
+      employee: emp,
+      monthKey,
+      policy,
+      attendance,
+      overtimeRecords,
+      advances,
+      salaryPayments
+    });
+    res.json({
+      employee: sanitizeEmployeeRow(emp, req.authUser),
+      month: monthKey,
+      month_label: ledger.summary.month_label,
+      policy: {
+        working_days: policy.workingDays,
+        standard_hours: policy.standardHours,
+        office_start: policy.officeStart,
+        office_end: policy.officeEnd,
+        grace_minutes: policy.graceMinutes,
+        late_deduction_enabled: policy.lateDeductionEnabled,
+        late_deduction_mode: policy.lateDeductionMode,
+        overtime_enabled: policy.overtimeEnabled,
+        overtime_normal_multiplier: policy.overtimeNormalMultiplier,
+        overtime_holiday_multiplier: policy.overtimeHolidayMultiplier,
+        half_day_deduction_factor: policy.halfDayDeductionFactor
+      },
+      summary: ledger.summary,
+      entries: ledger.entries
+    });
+  });
+  router.get(
+    "/hr/daily-hisab",
+    requireAnyPermission(["employees.manage", "attendance.manage", "salaries.view", "salaries.edit"]),
+    (req, res) => {
+      const rawDate = String(req.query.date || "").trim();
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      const monthKey = toMonthKey(date);
+      const { from, to } = getMonthDateBounds(monthKey);
+      const db = getDb();
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      const emps = db.prepare(`SELECT * FROM employees WHERE is_active = 1 ORDER BY full_name ASC`).all();
+      const rows = emps.map((emp) => {
+        const policy = resolveEmployeePolicy(emp, globals);
+        const attendance = db.prepare(
+          `SELECT id, attendance_date, status, leave_type, check_in, check_out,
+                    late_minutes, overtime_minutes, work_minutes, is_manual_edit, notes
+             FROM attendance_records
+             WHERE employee_id = ? AND attendance_date BETWEEN ? AND ?`
+        ).all(emp.id, from, to);
+        const overtimeRecords = db.prepare(
+          `SELECT id, ot_date, day_type, ot_hours, ot_rate, ot_amount, source, status, notes
+             FROM overtime_records
+             WHERE employee_id = ? AND ot_date BETWEEN ? AND ?`
+        ).all(emp.id, from, to);
+        const advances = db.prepare(
+          `SELECT id, advance_date, month_key, COALESCE(entry_type, 'Advance') AS entry_type,
+                    amount, payment_method, status, reason, deducted_in_salary_id
+             FROM employee_advances
+             WHERE employee_id = ? AND (month_key = ? OR substr(advance_date, 1, 7) = ?)`
+        ).all(emp.id, monthKey, monthKey);
+        const salaryPayments = db.prepare(
+          `SELECT id, month_key, month_label, payment_date, amount, payment_method, status, notes
+             FROM salary_payments
+             WHERE employee_id = ? AND (month_key = ? OR substr(payment_date, 1, 7) = ?)`
+        ).all(emp.id, monthKey, monthKey);
+        const ledger = buildEmployeeDailyLedger({
+          employee: emp,
+          monthKey,
+          policy,
+          attendance,
+          overtimeRecords,
+          advances,
+          salaryPayments
+        });
+        const dayAtt = attendance.find((a) => String(a.attendance_date).slice(0, 10) === date) || null;
+        const dayResolved = dayAtt ? resolveAttendanceMinutes(dayAtt, policy) : null;
+        const dayEntries = ledger.entries.filter((e) => e.date === date);
+        const todayEarned = round25(
+          dayEntries.filter((e) => e.entry_type === "Attendance").reduce((s, e) => s + e.plus, 0)
+        );
+        const todayOt = round25(
+          dayEntries.filter((e) => e.entry_type === "Overtime").reduce((s, e) => s + e.plus, 0)
+        );
+        const todayLateCut = round25(
+          dayEntries.filter((e) => e.entry_type === "Late Cut").reduce((s, e) => s + e.minus, 0)
+        );
+        const todayBonus = round25(
+          dayEntries.filter((e) => e.entry_type === "Bonus").reduce((s, e) => s + e.plus, 0)
+        );
+        const todayAdvance = round25(
+          dayEntries.filter((e) => e.entry_type === "Advance").reduce((s, e) => s + e.minus, 0)
+        );
+        const todayDeduction = round25(
+          dayEntries.filter((e) => e.entry_type === "Deduction").reduce((s, e) => s + e.minus, 0)
+        );
+        const todayNet = round25(todayEarned + todayOt + todayBonus - todayLateCut - todayAdvance - todayDeduction);
+        return {
+          employee_id: emp.id,
+          employee_code: emp.employee_code,
+          full_name: emp.full_name,
+          designation: emp.designation,
+          department: emp.department,
+          salary_type: emp.salary_type,
+          monthly_salary: Number(emp.monthly_salary || 0),
+          daily_rate: ledger.summary.daily_rate,
+          hourly_rate: ledger.summary.hourly_rate,
+          per_minute_rate: ledger.summary.per_minute_rate,
+          normal_ot_rate: ledger.summary.normal_ot_rate,
+          working_days: policy.workingDays,
+          shift_start: policy.officeStart,
+          shift_end: policy.officeEnd,
+          marked: Boolean(dayAtt),
+          attendance_id: dayAtt?.id ?? null,
+          status: dayAtt?.status || "",
+          leave_type: dayAtt?.leave_type || "None",
+          check_in: dayAtt?.check_in || "",
+          check_out: dayAtt?.check_out || "",
+          late_minutes: dayResolved?.lateMinutes ?? 0,
+          overtime_minutes: dayResolved?.overtimeMinutes ?? 0,
+          notes: dayAtt?.notes || "",
+          today_earned: todayEarned,
+          today_ot: todayOt,
+          today_late_cut: todayLateCut,
+          today_bonus: todayBonus,
+          today_advance: todayAdvance,
+          today_deduction: todayDeduction,
+          today_net: todayNet,
+          month_net_payable: ledger.summary.net_payable,
+          month_earned: ledger.summary.attendance_earned,
+          month_ot: ledger.summary.overtime_amount,
+          month_late_cut: ledger.summary.late_deduction,
+          month_advances: ledger.summary.advances_total,
+          month_paid: ledger.summary.salary_paid_total
+        };
+      });
+      const totals = {
+        employees: rows.length,
+        marked: rows.filter((r) => r.marked).length,
+        today_earned: round25(rows.reduce((s, r) => s + r.today_earned, 0)),
+        today_ot: round25(rows.reduce((s, r) => s + r.today_ot, 0)),
+        today_late_cut: round25(rows.reduce((s, r) => s + r.today_late_cut, 0)),
+        today_advances: round25(rows.reduce((s, r) => s + r.today_advance, 0)),
+        today_bonus: round25(rows.reduce((s, r) => s + r.today_bonus, 0)),
+        today_net: round25(rows.reduce((s, r) => s + r.today_net, 0)),
+        month_net_payable: round25(rows.reduce((s, r) => s + r.month_net_payable, 0))
+      };
+      res.json({ date, month: monthKey, month_label: monthKeyToLabel(monthKey), rows, totals });
+    }
+  );
+  router.get("/payroll/preview-employee", requirePermission("salaries.view"), (req, res) => {
+    const empId = parseId3(req.query.employee_id);
+    if (!empId) {
+      res.status(400).json({ error: "Invalid employee ID" });
+      return;
+    }
+    const monthKey = isValidMonthKey(String(req.query.month || "")) ? String(req.query.month) : toMonthKey();
+    const db = getDb();
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(empId);
+    if (!emp) {
+      res.status(404).json({ error: "Employee not found" });
+      return;
+    }
+    const rawBase = req.query.base_salary !== void 0 && req.query.base_salary !== "" ? Number(req.query.base_salary) : void 0;
+    const rawWd = req.query.working_days !== void 0 && req.query.working_days !== "" ? Number(req.query.working_days) : void 0;
+    const preview = buildEmployeePolicyPreview(db, emp, monthKey, { baseSalary: rawBase, workingDays: rawWd });
+    res.json({
+      employee_id: preview.employee_id,
+      month: preview.month,
+      month_label: preview.month_label,
+      salary_type: preview.salary_type,
+      base_rate: preview.base_rate,
+      working_days: preview.working_days,
+      standard_hours: preview.standard_hours,
+      summary: preview.summary,
+      late_records: preview.late_records,
+      approved_overtime: preview.approved_overtime,
+      pending_advances_total: preview.pending_advances_total,
+      active_loan: preview.active_loan,
+      resolved_policy: preview.resolved_policy,
+      defaults: {
+        dailySalary: preview.calc.rates.dailySalary,
+        hourlyRate: preview.calc.rates.hourlyRate,
+        salaryDivisor: preview.calc.rates.salaryDivisor,
+        overtimeDivisor: preview.calc.rates.overtimeDivisor,
+        lateDeductionDivisor: preview.calc.rates.lateDeductionDivisor,
+        leaveDeductionDays: preview.resolved_policy.leaveDeductionDays,
+        lateDeductionMode: preview.calc.lateDeductionMode,
+        lateDays: preview.summary.lateDays,
+        lateRatePerMinute: preview.calc.rates.perMinuteRate,
+        lateRatePerHour: preview.calc.rates.hourlyRate,
+        lateMinutes: preview.summary.totalLateMinutes,
+        lateDeduction: preview.calc.autoLateDeduction,
+        otHours: preview.calc.totalOtHours,
+        otRate: preview.calc.normalOtRate,
+        otAmount: preview.calc.totalOtAmount,
+        normalOtHours: preview.calc.normalOtHours,
+        normalOtRate: preview.calc.normalOtRate,
+        normalOtAmount: preview.calc.normalOtAmount,
+        holidayOtHours: preview.calc.holidayOtHours,
+        holidayOtRate: preview.calc.holidayOtRate,
+        holidayOtAmount: preview.calc.holidayOtAmount,
+        paidLeaveDays: preview.summary.paidLeaveDays,
+        unpaidLeaveDays: preview.summary.unpaidLeaveDays,
+        leaveDeduction: preview.calc.autoLeaveDeduction,
+        absentHalfDeduction: preview.calc.absentHalfDeduction,
+        bonus: preview.total_bonus_amount,
+        advanceAmount: preview.pending_advances_total,
+        loanId: preview.active_loan?.id ?? null,
+        loanDeduction: preview.default_loan_deduction,
+        otherDeductions: preview.total_other_deductions_amount,
+        netSalary: preview.calc.netSalary
+      },
+      calculation: {
+        salaryType: preview.salary_type,
+        dailyRate: preview.calc.rates.dailySalary,
+        hourlyRate: preview.calc.rates.hourlyRate,
+        lateRatePerMinute: preview.calc.rates.perMinuteRate,
+        effectivePaidDays: preview.summary.effectivePaidDays,
+        unpaidDayUnits: preview.summary.absentDays + preview.summary.unpaidLeaveDays + preview.summary.halfDays * preview.resolved_policy.halfDayDeductionFactor,
+        attendanceDeduction: round25(preview.calc.lateDeduction + preview.calc.leaveDeduction + preview.calc.absentHalfDeduction),
+        earnedPayable: preview.calc.earnedBase,
+        lateMinutes: preview.summary.totalLateMinutes,
+        lateDeduction: preview.calc.lateDeduction,
+        otHours: preview.calc.totalOtHours,
+        otRate: preview.calc.normalOtRate,
+        otAmount: preview.calc.totalOtAmount,
+        leaveDeduction: preview.calc.leaveDeduction,
+        absentHalfDeduction: preview.calc.absentHalfDeduction,
+        otherAllowances: 0,
+        otherDeductions: preview.total_other_deductions_amount,
+        netPayable: preview.calc.netSalary,
+        remainingSalary: preview.calc.remainingSalary,
+        status: preview.calc.status
+      }
+    });
+  });
+  router.post(
+    "/payroll/generate-bulk",
+    requireAnyPermission(["salaries.edit", "salaries.approve"]),
+    (req, res) => {
+      const parsed = bulkPayrollGenerateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payroll generation request." });
+        return;
+      }
+      const { month_key, employee_ids, payment_method, auto_mark_unpaid } = parsed.data;
+      const paymentDate = parsed.data.payment_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      const monthLabel = monthKeyToLabel(month_key);
+      const db = getDb();
+      const actor = req.authUser?.username || "system";
+      const emps = employee_ids && employee_ids.length > 0 ? db.prepare(`SELECT * FROM employees WHERE id IN (${employee_ids.map(() => "?").join(",")})`).all(...employee_ids) : db.prepare(`SELECT * FROM employees WHERE is_active = 1`).all();
+      let created = 0;
+      let skipped = 0;
+      const skippedNames = [];
+      withTransaction((tx) => {
+        for (const emp of emps) {
+          const exists = tx.prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND (month_key = ? OR month_label = ?) LIMIT 1`).get(emp.id, month_key, monthLabel);
+          if (exists) {
+            skipped += 1;
+            skippedNames.push(emp.full_name);
+            continue;
+          }
+          const preview = buildEmployeePolicyPreview(tx, emp, month_key);
+          const c = preview.calc;
+          const paidAmount = auto_mark_unpaid ? 0 : c.netSalary;
+          const remaining = Math.max(0, round25(c.netSalary - paidAmount));
+          const payStatus = c.netSalary <= 0 || paidAmount >= c.netSalary - 5e-3 ? "Paid" : paidAmount > 0 ? "Partially Paid" : "Pending";
+          const info = tx.prepare(
+            `INSERT INTO salary_payments (
+                 employee_id, month_label, month_key, salary_type, working_days,
+                 present_days, absent_days, half_days, paid_leave_days, unpaid_leave_days, holiday_days,
+                 late_days, late_minutes, late_deduction_mode, late_deduction_rate, late_deduction, late_deduction_manual,
+                 ot_hours, ot_rate, ot_amount, ot_manual,
+                 normal_ot_hours, normal_ot_rate, normal_ot_amount,
+                 holiday_ot_hours, holiday_ot_rate, holiday_ot_amount,
+                 leave_deduction, leave_deduction_manual,
+                 other_allowances, other_deductions,
+                 attendance_deduction, calculated_payable, manual_adjustment, adjustment_reason,
+                  base_salary, advance_amount, loan_id, loan_deduction, loan_deduction_manual, deductions, bonus, net_salary, amount, remaining_salary,
+                  payment_date, payment_method, status, approval_status, is_locked, policy_snapshot_json, notes, updated_at
+                ) VALUES (
+                  ?, ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?, 0,
+                  ?, ?, ?, 0,
+                  ?, ?, ?,
+                  ?, ?, ?,
+                  ?, 0,
+                  0, ?,
+                  ?, ?, 0, 'Generated via monthly payroll',
+                  ?, ?, ?, ?, 0, 0, ?, ?, ?, ?,
+                  ?, ?, ?, 'Draft', 0, ?, '', datetime('now')
+                )`
+          ).run(
+            emp.id,
+            monthLabel,
+            month_key,
+            preview.salary_type,
+            preview.working_days,
+            preview.summary.presentDays,
+            preview.summary.absentDays,
+            preview.summary.halfDays,
+            preview.summary.paidLeaveDays,
+            preview.summary.unpaidLeaveDays,
+            preview.summary.holidayDays,
+            preview.summary.lateDays,
+            preview.summary.totalLateMinutes,
+            c.lateDeductionMode,
+            c.lateDeductionRate,
+            c.lateDeduction,
+            c.totalOtHours,
+            c.normalOtRate,
+            c.totalOtAmount,
+            c.normalOtHours,
+            c.normalOtRate,
+            c.normalOtAmount,
+            c.holidayOtHours,
+            c.holidayOtRate,
+            c.holidayOtAmount,
+            c.leaveDeduction,
+            preview.total_other_deductions_amount,
+            round25(c.lateDeduction + c.leaveDeduction + c.absentHalfDeduction),
+            c.earnedBase,
+            preview.base_rate,
+            preview.pending_advances_total,
+            preview.active_loan?.id ?? null,
+            c.loanDeduction,
+            preview.total_bonus_amount,
+            c.netSalary,
+            paidAmount,
+            remaining,
+            paymentDate,
+            payment_method,
+            payStatus,
+            JSON.stringify({ ...c.policySnapshot, loan_deduction: c.loanDeduction })
+          );
+          const salaryId = Number(info.lastInsertRowid);
+          if ((paidAmount > 0 || payStatus === "Paid") && c.loanDeduction > 0) {
+            applyLoanDeductionForConfirmedSalary(tx, {
+              employeeId: emp.id,
+              salaryId,
+              monthLabel,
+              paymentDate,
+              requestedAmount: c.loanDeduction,
+              loanId: preview.active_loan?.id ?? null,
+              actor
+            });
+          }
+          if (preview.pending_advances_total > 0) {
+            tx.prepare(
+              `UPDATE employee_advances
+               SET deducted_in_salary_id = ?, status = 'Deducted', updated_at = datetime('now')
+               WHERE employee_id = ? AND month_key = ? AND COALESCE(entry_type, 'Advance') = 'Advance'
+                 AND status = 'Approved' AND deducted_in_salary_id IS NULL`
+            ).run(salaryId, emp.id, month_key);
+          }
+          if (preview.pending_bonus_total > 0 || preview.pending_deduction_total > 0) {
+            tx.prepare(
+              `UPDATE employee_advances
+               SET deducted_in_salary_id = ?, status = 'Deducted', updated_at = datetime('now')
+               WHERE employee_id = ? AND month_key = ? AND COALESCE(entry_type, 'Advance') IN ('Bonus', 'Deduction')
+                 AND status = 'Approved' AND deducted_in_salary_id IS NULL`
+            ).run(salaryId, emp.id, month_key);
+          }
+          tx.prepare(
+            `INSERT INTO salary_adjustment_logs (
+               salary_id, employee_id, month_label, month_key, action, changes_json,
+               previous_net_salary, new_net_salary,
+               previous_late_deduction, new_late_deduction,
+               previous_ot_amount, new_ot_amount,
+               previous_leave_deduction, new_leave_deduction,
+               reason, edited_by, edited_at
+             ) VALUES (?, ?, ?, ?, 'CREATE', ?, 0, ?, 0, ?, 0, ?, 0, ?, 'Monthly payroll generated', ?, datetime('now'))`
+          ).run(
+            salaryId,
+            emp.id,
+            monthLabel,
+            month_key,
+            JSON.stringify([{ field: "net_salary", label: "Net Salary", previous: 0, next: c.netSalary }]),
+            c.netSalary,
+            c.lateDeduction,
+            c.totalOtAmount,
+            c.leaveDeduction,
+            actor
+          );
+          created += 1;
+        }
+      });
+      if (req.authUser) {
+        writeAuditLog(req.authUser, "GENERATE", "Payroll", month_key, `Generated ${created} salary record(s) for ${monthLabel} (skipped ${skipped} existing).`);
+      }
+      res.status(201).json({ created, skipped, skipped_names: skippedNames, month_label: monthLabel });
+    }
+  );
+  router.post(
+    "/salaries/:id/approve",
+    requireAnyPermission(["salaries.approve"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid salary ID" });
+        return;
+      }
+      const parsed = salaryWorkflowActionSchema.safeParse(req.body || {});
+      const reason = parsed.success ? parsed.data.reason : "";
+      const db = getDb();
+      const row = db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id);
+      if (!row) {
+        res.status(404).json({ error: "Salary record not found" });
+        return;
+      }
+      if (Number(row.is_locked || 0) === 1) {
+        res.status(409).json({ error: "Salary is locked. Unlock it first to change approval status." });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      db.prepare(
+        `UPDATE salary_payments SET approval_status = 'Approved', approved_by = ?, approved_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+      ).run(actor, id);
+      db.prepare(
+        `INSERT INTO salary_adjustment_logs (salary_id, employee_id, month_label, month_key, action, changes_json, previous_net_salary, new_net_salary, reason, edited_by, edited_at)
+         VALUES (?, ?, ?, ?, 'APPROVE', ?, ?, ?, ?, ?, datetime('now'))`
+      ).run(
+        id,
+        Number(row.employee_id),
+        String(row.month_label || ""),
+        String(row.month_key || ""),
+        JSON.stringify([{ field: "approval_status", label: "Approval Status", previous: String(row.approval_status || "Draft"), next: "Approved" }]),
+        Number(row.net_salary || 0),
+        Number(row.net_salary || 0),
+        reason || "Salary approved",
+        actor
+      );
+      if (req.authUser) writeAuditLog(req.authUser, "APPROVE", "SalaryPayment", String(id), `Approved salary #${id} (${String(row.month_label)})`);
+      res.json({ salary: db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id) });
+    }
+  );
+  router.post(
+    "/salaries/:id/finalize",
+    requireAnyPermission(["salaries.approve"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid salary ID" });
+        return;
+      }
+      const parsed = salaryWorkflowActionSchema.safeParse(req.body || {});
+      const reason = parsed.success ? parsed.data.reason : "";
+      const db = getDb();
+      const row = db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id);
+      if (!row) {
+        res.status(404).json({ error: "Salary record not found" });
+        return;
+      }
+      const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(Number(row.employee_id));
+      const globals = extractGlobalPayrollSettings(getSettingsMap2());
+      const snapshotJson = row.policy_snapshot_json && String(row.policy_snapshot_json) !== "{}" ? String(row.policy_snapshot_json) : JSON.stringify(emp ? resolveEmployeePolicy(emp, globals) : globals);
+      const actor = req.authUser?.username || "system";
+      db.prepare(
+        `UPDATE salary_payments
+         SET approval_status = 'Finalized', is_locked = 1,
+             approved_by = CASE WHEN approved_by = '' THEN ? ELSE approved_by END,
+             approved_at = COALESCE(approved_at, datetime('now')),
+             finalized_by = ?, finalized_at = datetime('now'),
+             locked_by = ?, locked_at = datetime('now'),
+             policy_snapshot_json = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(actor, actor, actor, snapshotJson, id);
+      db.prepare(
+        `INSERT INTO salary_adjustment_logs (salary_id, employee_id, month_label, month_key, action, changes_json, previous_net_salary, new_net_salary, reason, edited_by, edited_at)
+         VALUES (?, ?, ?, ?, 'FINALIZE', ?, ?, ?, ?, ?, datetime('now'))`
+      ).run(
+        id,
+        Number(row.employee_id),
+        String(row.month_label || ""),
+        String(row.month_key || ""),
+        JSON.stringify([{ field: "approval_status", label: "Approval Status", previous: String(row.approval_status || "Draft"), next: "Finalized & Locked" }]),
+        Number(row.net_salary || 0),
+        Number(row.net_salary || 0),
+        reason || "Salary finalized and locked (snapshot frozen)",
+        actor
+      );
+      if (req.authUser) writeAuditLog(req.authUser, "FINALIZE", "SalaryPayment", String(id), `Finalized and locked salary #${id} (${String(row.month_label)})`);
+      res.json({ salary: db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id) });
+    }
+  );
+  router.post(
+    "/salaries/:id/lock",
+    requireAnyPermission(["salaries.approve"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid salary ID" });
+        return;
+      }
+      const db = getDb();
+      const row = db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id);
+      if (!row) {
+        res.status(404).json({ error: "Salary record not found" });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      db.prepare(`UPDATE salary_payments SET is_locked = 1, locked_by = ?, locked_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`).run(actor, id);
+      db.prepare(
+        `INSERT INTO salary_adjustment_logs (salary_id, employee_id, month_label, month_key, action, changes_json, previous_net_salary, new_net_salary, reason, edited_by, edited_at)
+         VALUES (?, ?, ?, ?, 'LOCK', ?, ?, ?, 'Salary locked', ?, datetime('now'))`
+      ).run(id, Number(row.employee_id), String(row.month_label || ""), String(row.month_key || ""), JSON.stringify([{ field: "is_locked", label: "Lock State", previous: "Unlocked", next: "Locked" }]), Number(row.net_salary || 0), Number(row.net_salary || 0), actor);
+      if (req.authUser) writeAuditLog(req.authUser, "LOCK", "SalaryPayment", String(id), `Locked salary #${id}`);
+      res.json({ salary: db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id) });
+    }
+  );
+  router.post(
+    "/salaries/:id/unlock",
+    requireAnyPermission(["salaries.approve"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid salary ID" });
+        return;
+      }
+      const parsed = salaryWorkflowActionSchema.safeParse(req.body || {});
+      const reason = parsed.success ? parsed.data.reason : "";
+      const db = getDb();
+      const row = db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id);
+      if (!row) {
+        res.status(404).json({ error: "Salary record not found" });
+        return;
+      }
+      const actor = req.authUser?.username || "system";
+      db.prepare(`UPDATE salary_payments SET is_locked = 0, approval_status = 'Draft', updated_at = datetime('now') WHERE id = ?`).run(id);
+      db.prepare(
+        `INSERT INTO salary_adjustment_logs (salary_id, employee_id, month_label, month_key, action, changes_json, previous_net_salary, new_net_salary, reason, edited_by, edited_at)
+         VALUES (?, ?, ?, ?, 'UNLOCK', ?, ?, ?, ?, ?, datetime('now'))`
+      ).run(id, Number(row.employee_id), String(row.month_label || ""), String(row.month_key || ""), JSON.stringify([{ field: "is_locked", label: "Lock State", previous: "Locked", next: "Unlocked" }]), Number(row.net_salary || 0), Number(row.net_salary || 0), reason || "Unlocked by administrator", actor);
+      if (req.authUser) writeAuditLog(req.authUser, "UNLOCK", "SalaryPayment", String(id), `Unlocked salary #${id} (${reason || "no reason provided"})`);
+      res.json({ salary: db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id) });
+    }
+  );
+  router.delete(
+    "/salaries/:id",
+    requireAnyPermission(["salaries.edit", "salaries.approve"]),
+    (req, res) => {
+      const id = parseId3(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: "Invalid salary ID" });
+        return;
+      }
+      const db = getDb();
+      const row = db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id);
+      if (!row) {
+        res.status(404).json({ error: "Salary record not found" });
+        return;
+      }
+      if (Number(row.is_locked || 0) === 1) {
+        res.status(409).json({ error: "Cannot delete a locked/finalized salary record. Unlock it first." });
+        return;
+      }
+      withTransaction((tx) => {
+        tx.prepare(`UPDATE employee_advances SET deducted_in_salary_id = NULL, status = 'Approved' WHERE deducted_in_salary_id = ?`).run(id);
+        tx.prepare(`DELETE FROM salary_payments WHERE id = ?`).run(id);
+      });
+      if (req.authUser) writeAuditLog(req.authUser, "DELETE", "SalaryPayment", String(id), `Deleted salary #${id} (${String(row.month_label)})`);
+      res.json({ ok: true });
+    }
+  );
+}
+
 // src/lib/purchaseMath.ts
 function roundMoney(value) {
   const num = Number(value);
@@ -5067,6 +9989,9 @@ function normalizePurchaseItemInputs(items) {
     };
     if (item.product_id !== void 0 && item.product_id !== null) {
       normalized.product_id = Number(item.product_id);
+    }
+    if (item.supplier_catalog_id !== void 0 && item.supplier_catalog_id !== null) {
+      normalized.supplier_catalog_id = Number(item.supplier_catalog_id);
     }
     return normalized;
   });
@@ -5464,7 +10389,7 @@ function maskJobOrderFinancials(order) {
     financials_restricted: true
   };
 }
-function getSettingsMap2() {
+function getSettingsMap3() {
   const db = getDb();
   const rows = db.prepare(`SELECT setting_key, setting_value FROM company_settings`).all();
   const map = {};
@@ -5490,6 +10415,21 @@ function nextSequenceForTable(table, column, prefix, _pad = 4, dbOverride) {
   const seqKey = SEQ_KEY_BY_TABLE[table] || table;
   return allocateDocumentNumber(seqKey, table, column, prefix, dbOverride);
 }
+function nextSupplierProductCode(dbOverride) {
+  const db = dbOverride ?? getDb();
+  const rows = db.prepare(`SELECT code FROM supplier_catalog_products WHERE code LIKE 'SPR-%'`).all();
+  let maxNum = 0;
+  for (const r of rows) {
+    const m = /^SPR-(\d+)$/i.exec(String(r.code || "").trim());
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  const fallback = Number(db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM supplier_catalog_products`).get()?.m ?? 0);
+  const next = Math.max(maxNum, fallback) + 1;
+  return `SPR-${String(next).padStart(3, "0")}`;
+}
 function handleZodError(res, error) {
   const first = error.issues[0];
   res.status(400).json({
@@ -5497,7 +10437,7 @@ function handleZodError(res, error) {
     issues: error.issues
   });
 }
-function parseId(raw) {
+function parseId4(raw) {
   const str = Array.isArray(raw) ? raw[0] : raw;
   const n = Number(str);
   return Number.isInteger(n) && n > 0 ? n : null;
@@ -5649,7 +10589,7 @@ function syncJobOrderAdvancePayment(tx, opts) {
          WHERE id = ?`
       ).run(opts.customerId, nextInvId, advance, opts.paymentDate, Number(existingAdv.id));
     } else {
-      const settings = getSettingsMap2();
+      const settings = getSettingsMap3();
       const receiptNumber = nextSequenceForTable("payments", "receipt_number", settings.prefix_payment || "REC", 4, tx);
       tx.prepare(
         `INSERT INTO payments (receipt_number, customer_id, invoice_id, job_order_id, payment_type, payment_date, amount, method, reference_no, notes)
@@ -5680,6 +10620,8 @@ var MASTER_KEYS = /* @__PURE__ */ new Set([
   "machines",
   "product_categories",
   "products",
+  "supplier_categories",
+  "supplier_products",
   "paper_types",
   "gsm_options",
   "paper_sizes",
@@ -5708,7 +10650,7 @@ function createApiRouter() {
   router.get("/auth/status", (_req, res) => {
     const db = getDb();
     const count = Number(db.prepare(`SELECT COUNT(*) AS c FROM users`).get()?.c ?? 0);
-    const settings = getSettingsMap2();
+    const settings = getSettingsMap3();
     const envAdminConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
     res.json({
       setupRequired: count === 0 && !envAdminConfigured,
@@ -5981,6 +10923,8 @@ function createApiRouter() {
            UNION
            SELECT substr(expense_date, 1, 7) AS ym FROM expenses
            UNION
+           SELECT substr(purchase_date, 1, 7) AS ym FROM purchases WHERE status != 'Cancelled'
+           UNION
            SELECT substr(payment_date, 1, 7) AS ym FROM payments
          )`
     ).get();
@@ -5997,6 +10941,10 @@ function createApiRouter() {
     for (const r of db.prepare(`SELECT substr(expense_date, 1, 7) AS ym, SUM(amount) AS total FROM expenses GROUP BY ym`).all()) {
       expByMonth.set(String(r.ym), Number(r.total ?? 0));
     }
+    const purchasesByMonth = /* @__PURE__ */ new Map();
+    for (const r of db.prepare(`SELECT substr(purchase_date, 1, 7) AS ym, SUM(total_amount) AS total FROM purchases WHERE status != 'Cancelled' GROUP BY ym`).all()) {
+      purchasesByMonth.set(String(r.ym), Number(r.total ?? 0));
+    }
     const payByMonth = /* @__PURE__ */ new Map();
     for (const r of db.prepare(`SELECT substr(payment_date, 1, 7) AS ym, SUM(amount) AS total FROM payments GROUP BY ym`).all()) {
       payByMonth.set(String(r.ym), Number(r.total ?? 0));
@@ -6004,12 +10952,14 @@ function createApiRouter() {
     const monthly_overview = monthsList.map((ym) => {
       const sales = salesByMonth.get(ym) ?? 0;
       const expenses = expByMonth.get(ym) ?? 0;
+      const purchases = purchasesByMonth.get(ym) ?? 0;
       const payments = payByMonth.get(ym) ?? 0;
-      return { month: getMonthLabel(ym), sales, expenses, payments, profit: calculateProfit(sales, expenses) };
+      return { month: getMonthLabel(ym), sales, expenses, purchases, payments, profit: calculateProfit(sales, expenses, purchases) };
     });
     const currentMonthSales = salesByMonth.get(anchorYm) ?? 0;
     const currentMonthExpenses = expByMonth.get(anchorYm) ?? 0;
-    const monthlyProfit = calculateProfit(currentMonthSales, currentMonthExpenses);
+    const currentMonthPurchases = purchasesByMonth.get(anchorYm) ?? 0;
+    const monthlyProfit = calculateProfit(currentMonthSales, currentMonthExpenses, currentMonthPurchases);
     const job_status_breakdown = db.prepare(`SELECT status, COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS amount FROM job_orders GROUP BY status ORDER BY count DESC`).all().map((r) => ({ status: String(r.status), count: Number(r.count), amount: Number(r.amount) }));
     const recent_orders = db.prepare(
       `SELECT jo.*, c.name AS customer_name, c.company_name AS customer_company, m.name AS machine_name
@@ -6061,9 +11011,10 @@ function createApiRouter() {
         total_customers: totalCustomers,
         monthly_profit: allowFinancials ? monthlyProfit : 0,
         current_month_sales: allowFinancials ? currentMonthSales : 0,
-        current_month_expenses: allowFinancials ? currentMonthExpenses : 0
+        current_month_expenses: allowFinancials ? currentMonthExpenses : 0,
+        current_month_purchases: allowFinancials ? currentMonthPurchases : 0
       },
-      monthly_overview: allowFinancials ? monthly_overview : monthly_overview.map((m) => ({ ...m, sales: 0, expenses: 0, payments: 0, profit: 0 })),
+      monthly_overview: allowFinancials ? monthly_overview : monthly_overview.map((m) => ({ ...m, sales: 0, expenses: 0, purchases: 0, payments: 0, profit: 0 })),
       job_status_breakdown: allowFinancials ? job_status_breakdown : job_status_breakdown.map((s) => ({ ...s, amount: 0 })),
       recent_orders: allowFinancials ? recent_orders : recent_orders.map((o) => maskJobOrderFinancials(o)),
       notifications
@@ -6139,7 +11090,7 @@ function createApiRouter() {
     res.json({ customers });
   });
   router.get("/customers/:id/profile", requirePermission("customers.view"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid customer ID" });
       return;
@@ -6267,7 +11218,7 @@ function createApiRouter() {
     });
   });
   router.post("/customers/:id/adjustments", requirePermission("payments.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid customer ID" });
       return;
@@ -6281,7 +11232,7 @@ function createApiRouter() {
       const created = withTransaction((tx) => {
         const cust = tx.prepare(`SELECT id, name FROM customers WHERE id = ?`).get(id);
         if (!cust) throw new Error("NOT_FOUND");
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const adjNo = nextSequenceForTable("ledger_adjustments", "adjustment_number", settings.prefix_adjustment || "ADJ", 4, tx);
         const info = tx.prepare(
           `INSERT INTO ledger_adjustments (adjustment_number, customer_id, adjustment_date, type, amount, reason, created_by)
@@ -6307,7 +11258,7 @@ function createApiRouter() {
       handleZodError(res, parsed.error);
       return;
     }
-    const settings = getSettingsMap2();
+    const settings = getSettingsMap3();
     const regDate = parsed.data.registration_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
     const { created, code } = withTransaction((tx) => {
       const nextCode = nextSequenceForTable("customers", "customer_code", settings.prefix_customer || "CUST", 4, tx);
@@ -6339,7 +11290,7 @@ function createApiRouter() {
     res.status(201).json({ customer: created });
   });
   router.put("/customers/:id", requirePermission("customers.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid customer ID" });
       return;
@@ -6381,7 +11332,7 @@ function createApiRouter() {
     res.json({ customer: db.prepare(`SELECT * FROM customers WHERE id = ?`).get(id) });
   });
   router.delete("/customers/:id", requirePermission("customers.delete"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid customer ID" });
       return;
@@ -6496,7 +11447,7 @@ function createApiRouter() {
     "/production-fields/:id",
     requireAnyPermission(["orders.manage", "settings.manage"]),
     (req, res) => {
-      const id = parseId(req.params.id);
+      const id = parseId4(req.params.id);
       if (!id) {
         res.status(400).json({ error: "Invalid field ID." });
         return;
@@ -6553,7 +11504,7 @@ function createApiRouter() {
     "/production-fields/:id",
     requireAnyPermission(["orders.manage", "settings.manage"]),
     (req, res) => {
-      const id = parseId(req.params.id);
+      const id = parseId4(req.params.id);
       if (!id) {
         res.status(400).json({ error: "Invalid field ID." });
         return;
@@ -6639,7 +11590,7 @@ function createApiRouter() {
     });
   });
   router.get("/job-orders/:id", (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid job order ID" });
       return;
@@ -6735,7 +11686,7 @@ function createApiRouter() {
       const createdId = withTransaction((tx) => {
         const cust = tx.prepare(`SELECT id, name FROM customers WHERE id = ?`).get(data.customer_id);
         if (!cust) throw new Error("CUSTOMER_NOT_FOUND");
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const orderNumber = nextSequenceForTable("job_orders", "order_number", settings.prefix_job_order || "JO", 4, tx);
         const fin = calculateOrderFinancials(itemsInput, data.discount_amount, data.advance_received);
         const first = itemsInput[0];
@@ -6865,7 +11816,7 @@ function createApiRouter() {
     }
   });
   router.put("/job-orders/:id", requirePermission("orders.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid order ID" });
       return;
@@ -7009,7 +11960,7 @@ function createApiRouter() {
     }
   });
   router.patch("/job-orders/:id/status", requirePermission("orders.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid order ID" });
       return;
@@ -7060,7 +12011,7 @@ function createApiRouter() {
     }
   });
   router.post("/job-orders/:id/assign-machine", requirePermission("orders.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid order ID" });
       return;
@@ -7078,7 +12029,7 @@ function createApiRouter() {
         if (!machine) throw new Error("MACHINE_NOT_FOUND");
         const operatorName = parsed.data.operator_name || String(machine.assigned_operator || "");
         const slipDate = parsed.data.slip_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const slipNumber = nextSequenceForTable("machine_slips", "slip_number", settings.prefix_machine_slip || "MS", 4, tx);
         tx.prepare(
           `UPDATE job_orders SET machine_id = ?, assigned_operator = ?, status = ?, updated_at = datetime('now') WHERE id = ?`
@@ -7132,7 +12083,7 @@ function createApiRouter() {
     }
   });
   router.post("/job-orders/:id/create-invoice", requirePermission("invoices.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid job order ID" });
       return;
@@ -7207,7 +12158,7 @@ function createApiRouter() {
         const total = Math.max(0, Math.round((subtotal + tax - discount) * 100) / 100);
         const invDate = parsed.data.invoice_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
         const dueDate = parsed.data.due_date || new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const invoiceNumber = nextSequenceForTable("invoices", "invoice_number", settings.prefix_invoice || "INV", 4, tx);
         const info = tx.prepare(
           `INSERT INTO invoices (
@@ -7301,7 +12252,7 @@ function createApiRouter() {
     }
   });
   router.get("/machine-slips/:id", (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid slip ID" });
       return;
@@ -7314,7 +12265,7 @@ function createApiRouter() {
     res.json({ slip });
   });
   router.post("/machine-slips/:id/reprint", requirePermission("orders.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid slip ID" });
       return;
@@ -7332,7 +12283,7 @@ function createApiRouter() {
     res.json({ slip: buildProductionSlipPayload(db, id) });
   });
   router.get("/machines/:id/orders", (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid machine ID" });
       return;
@@ -7391,7 +12342,7 @@ function createApiRouter() {
     res.json({ invoices: rows });
   });
   router.get("/invoices/:id", requireAnyPermission(["invoices.manage", "payments.manage", "reports.view"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid invoice ID" });
       return;
@@ -7469,7 +12420,7 @@ function createApiRouter() {
           throw new Error("EMPTY_INVOICE");
         }
         const total = Math.max(0, Math.round((subtotal + parsed.data.tax_amount - parsed.data.discount_amount) * 100) / 100);
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const invoiceNumber = nextSequenceForTable("invoices", "invoice_number", settings.prefix_invoice || "INV", 4, tx);
         const info = tx.prepare(
           `INSERT INTO invoices (
@@ -7576,7 +12527,7 @@ function createApiRouter() {
     }
   });
   router.patch("/invoices/:id/status", requirePermission("invoices.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid invoice ID" });
       return;
@@ -7606,7 +12557,7 @@ function createApiRouter() {
     res.json({ ok: true });
   });
   router.put("/invoices/:id", requirePermission("invoices.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid invoice ID" });
       return;
@@ -7802,7 +12753,7 @@ function createApiRouter() {
     }
   });
   router.delete("/invoices/:id", requirePermission("invoices.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid invoice ID" });
       return;
@@ -7946,7 +12897,7 @@ function createApiRouter() {
           }
         }
         const paymentType = parsed.data.payment_type || (effectiveJobOrderId && !effectiveInvoiceId ? "Advance" : "Payment");
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const receiptNumber = nextSequenceForTable("payments", "receipt_number", settings.prefix_payment || "REC", 4, tx);
         const info = tx.prepare(
           `INSERT INTO payments (receipt_number, customer_id, invoice_id, job_order_id, payment_type, payment_date, amount, method, reference_no, notes)
@@ -8000,7 +12951,7 @@ function createApiRouter() {
     }
   });
   router.put("/payments/:id", requirePermission("payments.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid payment ID" });
       return;
@@ -8125,7 +13076,7 @@ function createApiRouter() {
     }
   });
   router.delete("/payments/:id", requirePermission("payments.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid payment ID" });
       return;
@@ -8221,7 +13172,7 @@ function createApiRouter() {
     }
     try {
       const expense = withTransaction((tx) => {
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const expNo = nextSequenceForTable("expenses", "expense_number", settings.prefix_expense || "EXP", 4, tx);
         const info = tx.prepare(
           `INSERT INTO expenses (expense_number, category, title, vendor, amount, payment_method, expense_date, notes)
@@ -8236,7 +13187,7 @@ function createApiRouter() {
     }
   });
   router.put("/expenses/:id", requirePermission("expenses.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid expense ID" });
       return;
@@ -8259,7 +13210,7 @@ function createApiRouter() {
     res.json({ expense: db.prepare(`SELECT * FROM expenses WHERE id = ?`).get(id) });
   });
   router.delete("/expenses/:id", requirePermission("expenses.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid expense ID" });
       return;
@@ -8324,7 +13275,7 @@ function createApiRouter() {
                 COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE ${spConds.join(" AND ")}), 0) AS total_paid,
                 (SELECT COUNT(*) FROM purchases pu WHERE ${puConds.join(" AND ")}) AS purchases_count,
                 (SELECT COUNT(*) FROM supplier_payments sp WHERE ${spConds.join(" AND ")}) AS payments_count,
-                (SELECT COUNT(*) FROM supplier_products sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
+                (SELECT COUNT(*) FROM supplier_catalog_links sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
          FROM suppliers s
          ${whereSup}
          ORDER BY s.id DESC`
@@ -8372,7 +13323,7 @@ function createApiRouter() {
     }
   });
   router.put("/suppliers/:id", requirePermission("expenses.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid supplier ID" });
       return;
@@ -8410,7 +13361,7 @@ function createApiRouter() {
                     COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE sp.supplier_id = s.id), 0) AS total_paid,
                     (SELECT COUNT(*) FROM purchases pu WHERE pu.supplier_id = s.id) AS purchases_count,
                     (SELECT COUNT(*) FROM supplier_payments sp WHERE sp.supplier_id = s.id) AS payments_count,
-                    (SELECT COUNT(*) FROM supplier_products sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
+                    (SELECT COUNT(*) FROM supplier_catalog_links sp_p WHERE sp_p.supplier_id = s.id AND sp_p.is_active = 1) AS assigned_products_count
              FROM suppliers s WHERE s.id = ?`
         ).get(id);
         return row ? {
@@ -8433,7 +13384,7 @@ function createApiRouter() {
     }
   });
   router.delete("/suppliers/:id", requirePermission("expenses.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid supplier ID" });
       return;
@@ -8473,8 +13424,190 @@ function createApiRouter() {
       res.status(500).json({ error: "Failed to delete supplier." });
     }
   });
+  router.post("/supplier-master/categories", requirePermission("expenses.manage"), (req, res) => {
+    const parsed = supplierMasterCategorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      handleZodError(res, parsed.error);
+      return;
+    }
+    const db = getDb();
+    try {
+      const info = db.prepare(`INSERT INTO supplier_categories (name, description, is_active) VALUES (?, ?, ?)`).run(parsed.data.name.trim(), parsed.data.description || "", parsed.data.is_active ?? 1);
+      const created = db.prepare(`SELECT * FROM supplier_categories WHERE id = ?`).get(Number(info.lastInsertRowid));
+      if (req.authUser) writeAuditLog(req.authUser, "CREATE", "supplier_categories", String(info.lastInsertRowid), `Added supplier category ${parsed.data.name}`);
+      res.status(201).json({ category: created });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("UNIQUE")) {
+        res.status(409).json({ error: "A supplier category with this name already exists." });
+        return;
+      }
+      res.status(500).json({ error: "Failed to create supplier category." });
+    }
+  });
+  router.post("/supplier-master/products", requirePermission("expenses.manage"), (req, res) => {
+    const parsed = supplierMasterProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      handleZodError(res, parsed.error);
+      return;
+    }
+    const d = parsed.data;
+    try {
+      const result = withTransaction((tx) => {
+        const nextCode = d.code.trim() ? d.code.trim() : nextSupplierProductCode(tx);
+        const info = tx.prepare(
+          `INSERT INTO supplier_catalog_products (code, name, category_id, unit, base_rate, description, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).run(nextCode, d.name.trim(), d.category_id ?? null, d.unit.trim() || "Pcs", d.base_rate ?? 0, d.description || "", d.is_active ?? 1);
+        const newId = Number(info.lastInsertRowid);
+        let assignment = null;
+        if (d.assign_to_supplier && d.supplier_id) {
+          const sup = tx.prepare(`SELECT id FROM suppliers WHERE id = ?`).get(d.supplier_id);
+          if (!sup) throw new Error("SUPPLIER_NOT_FOUND");
+          const linkInfo = tx.prepare(
+            `INSERT INTO supplier_catalog_links (supplier_id, catalog_product_id, supplier_sku, default_unit, default_unit_cost, notes, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, 1)
+               ON CONFLICT(supplier_id, catalog_product_id) DO UPDATE SET
+                 supplier_sku = excluded.supplier_sku,
+                 default_unit = excluded.default_unit,
+                 default_unit_cost = excluded.default_unit_cost,
+                 is_active = 1,
+                 updated_at = datetime('now')`
+          ).run(d.supplier_id, newId, d.supplier_sku || "", d.unit.trim() || "Pcs", d.base_rate ?? 0, d.description || "");
+          const linkRow = tx.prepare(
+            `SELECT sp.*,
+                      sp.catalog_product_id AS product_id,
+                      p.code AS product_code,
+                      p.name AS product_name,
+                      p.category_id,
+                      sc.name AS category_name,
+                      p.unit AS product_unit,
+                      p.base_rate AS product_base_rate,
+                      p.description AS product_description,
+                      p.is_active AS product_is_active,
+                      COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
+                      COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
+               FROM supplier_catalog_links sp
+               JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+               LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+               WHERE sp.supplier_id = ? AND sp.catalog_product_id = ?`
+          ).get(d.supplier_id, newId);
+          if (linkRow) assignment = linkRow;
+          void linkInfo;
+        }
+        const product = tx.prepare(
+          `SELECT p.*, sc.name AS category_name
+             FROM supplier_catalog_products p
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+             WHERE p.id = ?`
+        ).get(newId);
+        if (req.authUser) writeAuditLog(req.authUser, "CREATE", "supplier_products", String(newId), `Added supplier product ${d.name}`);
+        return { product, supplier_product: assignment };
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "SUPPLIER_NOT_FOUND") {
+        res.status(404).json({ error: "Supplier not found" });
+        return;
+      }
+      if (msg.includes("UNIQUE")) {
+        res.status(409).json({ error: "A supplier product with this name or code already exists." });
+        return;
+      }
+      res.status(500).json({ error: "Failed to create supplier product." });
+    }
+  });
+  router.put("/supplier-master/products/:id", requirePermission("expenses.manage"), (req, res) => {
+    const id = parseId4(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "Invalid supplier product ID" });
+      return;
+    }
+    const parsed = supplierMasterProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      handleZodError(res, parsed.error);
+      return;
+    }
+    const d = parsed.data;
+    try {
+      const result = withTransaction((tx) => {
+        const existing = tx.prepare(`SELECT * FROM supplier_catalog_products WHERE id = ?`).get(id);
+        if (!existing) throw new Error("PRODUCT_NOT_FOUND");
+        const oldName = String(existing.name ?? "").trim();
+        const newName = d.name.trim();
+        const nextCode = d.code.trim() ? d.code.trim() : String(existing.code ?? "");
+        const nextCatId = d.category_id !== void 0 ? d.category_id : existing.category_id ?? null;
+        const nextUnit = d.unit.trim() || String(existing.unit ?? "Pcs");
+        const nextRate = d.base_rate ?? Number(existing.base_rate ?? 0);
+        const nextDesc = d.description !== void 0 ? d.description : String(existing.description ?? "");
+        const nextActive = d.is_active ?? Number(existing.is_active ?? 1);
+        tx.prepare(
+          `UPDATE supplier_catalog_products
+           SET code = ?, name = ?, category_id = ?, unit = ?, base_rate = ?, description = ?, is_active = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(nextCode, newName, nextCatId, nextUnit, nextRate, nextDesc, nextActive, id);
+        if (oldName && oldName !== newName) {
+          tx.prepare(`UPDATE purchase_items SET item_name = ? WHERE supplier_catalog_id = ?`).run(newName, id);
+        }
+        let assignment = null;
+        if (d.supplier_id) {
+          const existingLink = tx.prepare(`SELECT id FROM supplier_catalog_links WHERE supplier_id = ? AND catalog_product_id = ?`).get(d.supplier_id, id);
+          if (existingLink) {
+            tx.prepare(
+              `UPDATE supplier_catalog_links
+               SET supplier_sku = COALESCE(NULLIF(?, ''), supplier_sku),
+                   default_unit = ?,
+                   default_unit_cost = ?,
+                   updated_at = datetime('now')
+               WHERE supplier_id = ? AND catalog_product_id = ?`
+            ).run(d.supplier_sku || "", nextUnit, nextRate, d.supplier_id, id);
+            const linkRow = tx.prepare(
+              `SELECT sp.*,
+                        sp.catalog_product_id AS product_id,
+                        p.code AS product_code,
+                        p.name AS product_name,
+                        p.category_id,
+                        sc.name AS category_name,
+                        p.unit AS product_unit,
+                        p.base_rate AS product_base_rate,
+                        p.description AS product_description,
+                        p.is_active AS product_is_active,
+                        COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
+                        COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
+                 FROM supplier_catalog_links sp
+                 JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+                 LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+                 WHERE sp.supplier_id = ? AND sp.catalog_product_id = ?`
+            ).get(d.supplier_id, id);
+            if (linkRow) assignment = linkRow;
+          }
+        }
+        const product = tx.prepare(
+          `SELECT p.*, sc.name AS category_name
+             FROM supplier_catalog_products p
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+             WHERE p.id = ?`
+        ).get(id);
+        if (req.authUser) writeAuditLog(req.authUser, "UPDATE", "supplier_products", String(id), `Updated supplier product ${newName}`);
+        return { product, supplier_product: assignment };
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "PRODUCT_NOT_FOUND") {
+        res.status(404).json({ error: "Supplier product not found in Master Data." });
+        return;
+      }
+      if (msg.includes("UNIQUE")) {
+        res.status(409).json({ error: "Another supplier product already uses this name or code." });
+        return;
+      }
+      res.status(500).json({ error: "Failed to update supplier product." });
+    }
+  });
   router.get("/suppliers/:id/products", requireAnyPermission(["expenses.manage", "reports.view"]), (req, res) => {
-    const supplierId = parseId(req.params.id);
+    const supplierId = parseId4(req.params.id);
     if (!supplierId) {
       res.status(400).json({ error: "Invalid supplier ID" });
       return;
@@ -8489,24 +13622,29 @@ function createApiRouter() {
     const activeCond = activeOnly ? `AND sp.is_active = 1 AND p.is_active = 1` : "";
     const rows = db.prepare(
       `SELECT sp.*,
+                sp.catalog_product_id AS product_id,
+                p.code AS product_code,
                 p.name AS product_name,
                 p.category_id,
-                pc.name AS category_name,
+                sc.name AS category_name,
                 p.unit AS product_unit,
                 p.base_rate AS product_base_rate,
+                p.description AS product_description,
                 p.is_active AS product_is_active,
                 COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
                 COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
-         FROM supplier_products sp
-         JOIN products p ON p.id = sp.product_id
-         LEFT JOIN product_categories pc ON pc.id = p.category_id
+         FROM supplier_catalog_links sp
+         JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+         LEFT JOIN supplier_categories sc ON sc.id = p.category_id
          WHERE sp.supplier_id = ? ${activeCond}
          ORDER BY p.name ASC, sp.id ASC`
     ).all(supplierId).map((r) => ({
       ...r,
       id: Number(r.id),
       supplier_id: Number(r.supplier_id),
-      product_id: Number(r.product_id),
+      product_id: Number(r.catalog_product_id),
+      catalog_product_id: Number(r.catalog_product_id),
+      category_id: r.category_id === null || r.category_id === void 0 ? null : Number(r.category_id),
       default_unit_cost: r.default_unit_cost === null || r.default_unit_cost === void 0 ? null : Number(r.default_unit_cost),
       product_base_rate: Number(r.product_base_rate ?? 0),
       effective_unit_cost: Number(r.effective_unit_cost ?? 0),
@@ -8516,7 +13654,7 @@ function createApiRouter() {
     res.json({ supplier, products: rows });
   });
   router.post("/suppliers/:id/products", requirePermission("expenses.manage"), (req, res) => {
-    const supplierId = parseId(req.params.id);
+    const supplierId = parseId4(req.params.id);
     if (!supplierId) {
       res.status(400).json({ error: "Invalid supplier ID" });
       return;
@@ -8530,12 +13668,12 @@ function createApiRouter() {
       const created = withTransaction((tx) => {
         const supplier = tx.prepare(`SELECT id, supplier_code, name, company_name FROM suppliers WHERE id = ?`).get(supplierId);
         if (!supplier) throw new Error("SUPPLIER_NOT_FOUND");
-        const product = tx.prepare(`SELECT id, name, unit, base_rate FROM products WHERE id = ?`).get(parsed.data.product_id);
+        const product = tx.prepare(`SELECT id, name, unit, base_rate FROM supplier_catalog_products WHERE id = ?`).get(parsed.data.product_id);
         if (!product) throw new Error("PRODUCT_NOT_FOUND");
-        const dup = tx.prepare(`SELECT id FROM supplier_products WHERE supplier_id = ? AND product_id = ?`).get(supplierId, parsed.data.product_id);
+        const dup = tx.prepare(`SELECT id FROM supplier_catalog_links WHERE supplier_id = ? AND catalog_product_id = ?`).get(supplierId, parsed.data.product_id);
         if (dup) throw new Error("DUPLICATE_ASSIGNMENT");
         const info = tx.prepare(
-          `INSERT INTO supplier_products (supplier_id, product_id, supplier_sku, default_unit, default_unit_cost, notes, is_active)
+          `INSERT INTO supplier_catalog_links (supplier_id, catalog_product_id, supplier_sku, default_unit, default_unit_cost, notes, is_active)
              VALUES (?, ?, ?, ?, ?, ?, ?)`
         ).run(
           supplierId,
@@ -8552,22 +13690,25 @@ function createApiRouter() {
             "CREATE",
             "SupplierProduct",
             String(supplier.supplier_code),
-            `Assigned product "${String(product.name)}" to supplier ${String(supplier.company_name || supplier.name)}`
+            `Assigned supplier product "${String(product.name)}" to supplier ${String(supplier.company_name || supplier.name)}`
           );
         }
         const row = tx.prepare(
           `SELECT sp.*,
+                    sp.catalog_product_id AS product_id,
+                    p.code AS product_code,
                     p.name AS product_name,
                     p.category_id,
-                    pc.name AS category_name,
+                    sc.name AS category_name,
                     p.unit AS product_unit,
                     p.base_rate AS product_base_rate,
+                    p.description AS product_description,
                     p.is_active AS product_is_active,
                     COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
                     COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
-             FROM supplier_products sp
-             JOIN products p ON p.id = sp.product_id
-             LEFT JOIN product_categories pc ON pc.id = p.category_id
+             FROM supplier_catalog_links sp
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
              WHERE sp.id = ?`
         ).get(Number(info.lastInsertRowid));
         return row;
@@ -8580,7 +13721,7 @@ function createApiRouter() {
         return;
       }
       if (msg === "PRODUCT_NOT_FOUND") {
-        res.status(404).json({ error: "Product not found in Product Master" });
+        res.status(404).json({ error: "Supplier product not found in Settings Master Data" });
         return;
       }
       if (msg === "DUPLICATE_ASSIGNMENT") {
@@ -8591,8 +13732,8 @@ function createApiRouter() {
     }
   });
   router.put("/suppliers/:id/products/:spId", requirePermission("expenses.manage"), (req, res) => {
-    const supplierId = parseId(req.params.id);
-    const spId = parseId(req.params.spId);
+    const supplierId = parseId4(req.params.id);
+    const spId = parseId4(req.params.spId);
     if (!supplierId || !spId) {
       res.status(400).json({ error: "Invalid supplier or assignment ID" });
       return;
@@ -8606,9 +13747,9 @@ function createApiRouter() {
       const updated = withTransaction((tx) => {
         const existing = tx.prepare(
           `SELECT sp.*, s.supplier_code, s.name AS supplier_name, s.company_name, p.name AS product_name
-             FROM supplier_products sp
+             FROM supplier_catalog_links sp
              JOIN suppliers s ON s.id = sp.supplier_id
-             JOIN products p ON p.id = sp.product_id
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
              WHERE sp.id = ? AND sp.supplier_id = ?`
         ).get(spId, supplierId);
         if (!existing) throw new Error("ASSIGNMENT_NOT_FOUND");
@@ -8618,7 +13759,7 @@ function createApiRouter() {
         const nextNotes = parsed.data.notes !== void 0 ? parsed.data.notes : String(existing.notes ?? "");
         const nextActive = parsed.data.is_active !== void 0 ? parsed.data.is_active : Number(existing.is_active ?? 1);
         tx.prepare(
-          `UPDATE supplier_products
+          `UPDATE supplier_catalog_links
            SET supplier_sku = ?, default_unit = ?, default_unit_cost = ?, notes = ?, is_active = ?, updated_at = datetime('now')
            WHERE id = ? AND supplier_id = ?`
         ).run(nextSku, nextUnit, nextCost, nextNotes, nextActive, spId, supplierId);
@@ -8633,17 +13774,20 @@ function createApiRouter() {
         }
         return tx.prepare(
           `SELECT sp.*,
+                    sp.catalog_product_id AS product_id,
+                    p.code AS product_code,
                     p.name AS product_name,
                     p.category_id,
-                    pc.name AS category_name,
+                    sc.name AS category_name,
                     p.unit AS product_unit,
                     p.base_rate AS product_base_rate,
+                    p.description AS product_description,
                     p.is_active AS product_is_active,
                     COALESCE(NULLIF(sp.default_unit, ''), p.unit) AS effective_unit,
                     COALESCE(sp.default_unit_cost, p.base_rate) AS effective_unit_cost
-             FROM supplier_products sp
-             JOIN products p ON p.id = sp.product_id
-             LEFT JOIN product_categories pc ON pc.id = p.category_id
+             FROM supplier_catalog_links sp
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
              WHERE sp.id = ?`
         ).get(spId);
       });
@@ -8657,8 +13801,8 @@ function createApiRouter() {
     }
   });
   router.delete("/suppliers/:id/products/:spId", requirePermission("expenses.manage"), (req, res) => {
-    const supplierId = parseId(req.params.id);
-    const spId = parseId(req.params.spId);
+    const supplierId = parseId4(req.params.id);
+    const spId = parseId4(req.params.spId);
     if (!supplierId || !spId) {
       res.status(400).json({ error: "Invalid supplier or assignment ID" });
       return;
@@ -8667,13 +13811,13 @@ function createApiRouter() {
       withTransaction((tx) => {
         const existing = tx.prepare(
           `SELECT sp.id, s.supplier_code, s.name AS supplier_name, s.company_name, p.name AS product_name
-             FROM supplier_products sp
+             FROM supplier_catalog_links sp
              JOIN suppliers s ON s.id = sp.supplier_id
-             JOIN products p ON p.id = sp.product_id
+             JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
              WHERE sp.id = ? AND sp.supplier_id = ?`
         ).get(spId, supplierId);
         if (!existing) throw new Error("ASSIGNMENT_NOT_FOUND");
-        tx.prepare(`DELETE FROM supplier_products WHERE id = ? AND supplier_id = ?`).run(spId, supplierId);
+        tx.prepare(`DELETE FROM supplier_catalog_links WHERE id = ? AND supplier_id = ?`).run(spId, supplierId);
         if (req.authUser) {
           writeAuditLog(
             req.authUser,
@@ -8700,7 +13844,7 @@ function createApiRouter() {
     if (ids.length > 0) {
       const placeholders = ids.map(() => "?").join(", ");
       const itemRows = db.prepare(
-        `SELECT id, purchase_id, product_id, item_name, quantity, unit, unit_cost, line_total
+        `SELECT id, purchase_id, product_id, supplier_catalog_id, item_name, quantity, unit, unit_cost, line_total
            FROM purchase_items
            WHERE purchase_id IN (${placeholders})
            ORDER BY id ASC`
@@ -8712,6 +13856,7 @@ function createApiRouter() {
           id: Number(row.id),
           purchase_id: pid,
           product_id: row.product_id === null || row.product_id === void 0 ? null : Number(row.product_id),
+          supplier_catalog_id: row.supplier_catalog_id === null || row.supplier_catalog_id === void 0 ? null : Number(row.supplier_catalog_id),
           item_name: String(row.item_name),
           quantity: Number(row.quantity),
           unit: String(row.unit || ""),
@@ -8738,6 +13883,7 @@ function createApiRouter() {
           id: Number(it.id),
           purchase_id: Number(it.purchase_id),
           product_id: it.product_id === null || it.product_id === void 0 ? null : Number(it.product_id),
+          supplier_catalog_id: it.supplier_catalog_id === null || it.supplier_catalog_id === void 0 ? null : Number(it.supplier_catalog_id),
           item_name: String(it.item_name),
           quantity: Number(it.quantity),
           unit: String(it.unit),
@@ -8786,7 +13932,7 @@ function createApiRouter() {
     };
   }
   router.get("/suppliers/:id/ledger", requireAnyPermission(["expenses.manage", "reports.view"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid supplier ID" });
       return;
@@ -8879,7 +14025,7 @@ function createApiRouter() {
     res.json({ purchases: attached });
   });
   router.get("/purchases/:id/payments", requireAnyPermission(["expenses.manage", "reports.view"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid purchase ID" });
       return;
@@ -8920,16 +14066,16 @@ function createApiRouter() {
       const puId = withTransaction((tx) => {
         const sup = tx.prepare(`SELECT id, name, company_name FROM suppliers WHERE id = ?`).get(parsed.data.supplier_id);
         if (!sup) throw new Error("SUPPLIER_NOT_FOUND");
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const poNo = nextSequenceForTable("purchases", "purchase_number", settings.prefix_purchase || "PO", 4, tx);
         const resolved = resolvePurchaseWriteData(parsed.data);
         for (const item of resolved.items) {
-          if (item.product_id) {
+          if (item.supplier_catalog_id) {
             const assigned = tx.prepare(
-              `SELECT sp.id, p.name FROM supplier_products sp
-                 JOIN products p ON p.id = sp.product_id
-                 WHERE sp.supplier_id = ? AND sp.product_id = ? AND sp.is_active = 1`
-            ).get(parsed.data.supplier_id, item.product_id);
+              `SELECT sp.id, p.name FROM supplier_catalog_links sp
+                 JOIN supplier_catalog_products p ON p.id = sp.catalog_product_id
+                 WHERE sp.supplier_id = ? AND sp.catalog_product_id = ? AND sp.is_active = 1`
+            ).get(parsed.data.supplier_id, item.supplier_catalog_id);
             if (!assigned) {
               throw new Error(`PRODUCT_NOT_ASSIGNED:${item.item_name}`);
             }
@@ -8966,11 +14112,11 @@ function createApiRouter() {
         );
         const newPuId = Number(info.lastInsertRowid);
         const insertItem = tx.prepare(
-          `INSERT INTO purchase_items (purchase_id, product_id, item_name, quantity, unit, unit_cost, line_total)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO purchase_items (purchase_id, product_id, supplier_catalog_id, item_name, quantity, unit, unit_cost, line_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const item of resolved.items) {
-          insertItem.run(newPuId, item.product_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
+          insertItem.run(newPuId, item.product_id ?? null, item.supplier_catalog_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
         }
         if (paid > 0) {
           const spyNo = nextSequenceForTable("supplier_payments", "payment_number", settings.prefix_supplier_payment || "SPY", 4, tx);
@@ -9019,7 +14165,7 @@ function createApiRouter() {
     }
   });
   router.put("/purchases/:id", requirePermission("expenses.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid purchase ID" });
       return;
@@ -9046,17 +14192,17 @@ function createApiRouter() {
           throw new Error("CANCEL_WITH_PAYMENTS");
         }
         const resolved = resolvePurchaseWriteData(parsed.data);
-        const existingProductIds = new Set(
-          tx.prepare(`SELECT product_id FROM purchase_items WHERE purchase_id = ? AND product_id IS NOT NULL`).all(id).map((r) => Number(r.product_id))
+        const existingCatalogIds = new Set(
+          tx.prepare(`SELECT supplier_catalog_id FROM purchase_items WHERE purchase_id = ? AND supplier_catalog_id IS NOT NULL`).all(id).map((r) => Number(r.supplier_catalog_id))
         );
         const supplierChanged = parsed.data.supplier_id !== Number(existing.supplier_id);
         for (const item of resolved.items) {
-          if (item.product_id) {
-            if (!supplierChanged && existingProductIds.has(item.product_id)) continue;
+          if (item.supplier_catalog_id) {
+            if (!supplierChanged && existingCatalogIds.has(item.supplier_catalog_id)) continue;
             const assigned = tx.prepare(
-              `SELECT sp.id FROM supplier_products sp
-                 WHERE sp.supplier_id = ? AND sp.product_id = ? AND sp.is_active = 1`
-            ).get(parsed.data.supplier_id, item.product_id);
+              `SELECT sp.id FROM supplier_catalog_links sp
+                 WHERE sp.supplier_id = ? AND sp.catalog_product_id = ? AND sp.is_active = 1`
+            ).get(parsed.data.supplier_id, item.supplier_catalog_id);
             if (!assigned) {
               throw new Error(`PRODUCT_NOT_ASSIGNED:${item.item_name}`);
             }
@@ -9092,11 +14238,11 @@ function createApiRouter() {
         );
         tx.prepare(`DELETE FROM purchase_items WHERE purchase_id = ?`).run(id);
         const insertItem = tx.prepare(
-          `INSERT INTO purchase_items (purchase_id, product_id, item_name, quantity, unit, unit_cost, line_total)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO purchase_items (purchase_id, product_id, supplier_catalog_id, item_name, quantity, unit, unit_cost, line_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const item of resolved.items) {
-          insertItem.run(id, item.product_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
+          insertItem.run(id, item.product_id ?? null, item.supplier_catalog_id ?? null, item.item_name, item.quantity, item.unit, item.unit_cost, item.line_total);
         }
         if (req.authUser) {
           writeAuditLog(
@@ -9147,7 +14293,7 @@ function createApiRouter() {
     }
   });
   router.delete("/purchases/:id", requirePermission("expenses.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid purchase ID" });
       return;
@@ -9226,7 +14372,7 @@ function createApiRouter() {
             throw new Error(`PAYMENT_EXCEEDS_REMAINING:${roundMoney(Math.max(0, grandTotal - prevPaid))}`);
           }
         }
-        const settings = getSettingsMap2();
+        const settings = getSettingsMap3();
         const spyNo = nextSequenceForTable("supplier_payments", "payment_number", settings.prefix_supplier_payment || "SPY", 4, tx);
         const info = tx.prepare(
           `INSERT INTO supplier_payments (payment_number, supplier_id, purchase_id, payment_date, amount, method, reference_no, notes)
@@ -9279,14 +14425,23 @@ function createApiRouter() {
   });
   router.get("/employees", (req, res) => {
     const perms = req.authUser?.permissions || [];
-    const canSeeSalary = req.authUser?.role_name === "Administrator" || perms.includes("employees.manage") || perms.includes("salaries.view");
-    const rows = getDb().prepare(`SELECT * FROM employees ORDER BY id DESC`).all().map(
-      (emp) => canSeeSalary ? emp : { ...emp, monthly_salary: 0, salary_restricted: true }
-    );
+    const canSeeAllEmployees = req.authUser?.role_name === "Administrator" || perms.includes("employees.manage") || perms.includes("attendance.manage") || perms.includes("salaries.view") || perms.includes("leaves.manage") || perms.includes("overtime.manage");
+    const db = getDb();
+    const rawRows = canSeeAllEmployees ? db.prepare(
+      `SELECT e.*, (SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id = e.id) AS documents_count
+             FROM employees e
+             ORDER BY e.id DESC`
+    ).all() : db.prepare(
+      `SELECT e.*, (SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id = e.id) AS documents_count
+             FROM employees e
+             WHERE e.linked_user_id = ?
+             ORDER BY e.id DESC`
+    ).all(req.authUser?.id ?? -1);
+    const rows = rawRows.map((emp) => sanitizeEmployeeRow(emp, req.authUser, Number(emp.documents_count || 0)));
     res.json({ employees: rows });
   });
   router.get("/employees/:id/history", requireAnyPermission(["salaries.view", "employees.manage", "attendance.manage"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid employee ID" });
       return;
@@ -9325,7 +14480,10 @@ function createApiRouter() {
       };
     });
     const attendanceSummary = summarizeAttendanceRecords(attendanceRecords, monthKey);
-    const safeEmployee = canSeeSalary ? employee : { ...employee, monthly_salary: 0, salary_restricted: true };
+    const docsCount = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM employee_documents WHERE employee_id = ?`).get(id)?.c ?? 0
+    );
+    const safeEmployee = sanitizeEmployeeRow(employee, req.authUser, docsCount);
     res.json({
       employee: safeEmployee,
       schedule: employeeSchedule,
@@ -9354,41 +14512,84 @@ function createApiRouter() {
         if (dup) {
           throw new Error(`DUPLICATE_EMPLOYEE:${String(dup.employee_code)}`);
         }
-        const code = nextSequenceForTable("employees", "employee_code", "EMP", 3, tx);
+        const requestedCode = parsed.data.employee_code ? parsed.data.employee_code.trim() : "";
+        if (requestedCode) {
+          const codeDup = tx.prepare(`SELECT id FROM employees WHERE lower(trim(employee_code)) = lower(trim(?)) LIMIT 1`).get(requestedCode);
+          if (codeDup) {
+            throw new Error(`DUPLICATE_CODE:${requestedCode}`);
+          }
+        }
+        const code = requestedCode || nextSequenceForTable("employees", "employee_code", "EMP", 3, tx);
+        const empStatus = parsed.data.employment_status ?? (parsed.data.is_active ? "Active" : "Inactive");
+        const syncedActive = statusToIsActive(empStatus, parsed.data.is_active);
+        const hasInitPolicy = parsed.data.custom_policy_enabled === 1 || parsed.data.working_days_per_month != null || parsed.data.overtime_divisor != null || parsed.data.late_deduction_divisor != null || parsed.data.paid_leave_deducts_salary != null || parsed.data.unpaid_leave_deducts_daily != null;
+        const initCustomPolicy = hasInitPolicy ? 1 : 0;
         const info = tx.prepare(
           `INSERT INTO employees (
-               employee_code, full_name, designation, department, phone, address,
-               monthly_salary, salary_type, emergency_contact, notes, joining_date, is_active,
+               employee_code, full_name, father_name, designation, department, phone, email, cnic, date_of_birth, address,
+               monthly_salary, salary_type, emergency_contact, notes, joining_date, is_active, employment_status,
                custom_schedule_enabled, shift_start_time, shift_end_time,
-               break_duration_minutes, grace_period_minutes, standard_working_hours
+               break_duration_minutes, grace_period_minutes, standard_working_hours,
+               custom_policy_enabled, working_days_per_month, overtime_divisor, late_deduction_divisor,
+               paid_leave_deducts_salary, unpaid_leave_deducts_daily
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           code,
           parsed.data.full_name,
+          parsed.data.father_name ?? "",
           parsed.data.designation,
           parsed.data.department,
           parsed.data.phone,
+          parsed.data.email ?? "",
+          parsed.data.cnic ?? "",
+          parsed.data.date_of_birth ?? "",
           parsed.data.address,
           parsed.data.monthly_salary,
           parsed.data.salary_type,
           parsed.data.emergency_contact,
           parsed.data.notes,
           parsed.data.joining_date,
-          parsed.data.is_active,
+          syncedActive,
+          empStatus,
           parsed.data.custom_schedule_enabled ?? 0,
           parsed.data.shift_start_time ?? "",
           parsed.data.shift_end_time ?? "",
           parsed.data.break_duration_minutes ?? null,
           parsed.data.grace_period_minutes ?? null,
-          parsed.data.standard_working_hours ?? null
+          parsed.data.standard_working_hours ?? null,
+          initCustomPolicy,
+          initCustomPolicy ? parsed.data.working_days_per_month ?? null : null,
+          initCustomPolicy ? parsed.data.overtime_divisor ?? null : null,
+          initCustomPolicy ? parsed.data.late_deduction_divisor ?? null : null,
+          initCustomPolicy ? parsed.data.paid_leave_deducts_salary ?? null : null,
+          initCustomPolicy ? parsed.data.unpaid_leave_deducts_daily ?? null : null
+        );
+        const newId = Number(info.lastInsertRowid);
+        const adminName = req.authUser?.username || "system";
+        tx.prepare(
+          `INSERT INTO employee_profile_logs (employee_id, action, changes_json, reason, edited_by)
+           VALUES (?, 'PROFILE_CREATE', ?, 'Employee created', ?)`
+        ).run(
+          newId,
+          JSON.stringify([
+            { field: "full_name", label: "Full Name", old_value: "\u2014", new_value: parsed.data.full_name },
+            { field: "designation", label: "Designation", old_value: "\u2014", new_value: parsed.data.designation },
+            { field: "employment_status", label: "Employment Status", old_value: "\u2014", new_value: empStatus }
+          ]),
+          adminName
         );
         if (req.authUser) writeAuditLog(req.authUser, "CREATE", "Employee", code, `Added employee ${parsed.data.full_name}`);
-        return tx.prepare(`SELECT * FROM employees WHERE id = ?`).get(Number(info.lastInsertRowid));
+        return tx.prepare(`SELECT * FROM employees WHERE id = ?`).get(newId);
       });
-      res.status(201).json({ employee });
+      res.status(201).json({ employee: sanitizeEmployeeRow(employee, req.authUser, 0) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
+      if (msg.startsWith("DUPLICATE_CODE:")) {
+        const dupCode = msg.split(":")[1] || "";
+        res.status(409).json({ error: `Employee ID "${dupCode}" is already in use.` });
+        return;
+      }
       if (msg.startsWith("DUPLICATE_EMPLOYEE:")) {
         const dupCode = msg.split(":")[1] || "";
         res.status(409).json({ error: `An employee with the same details already exists (${dupCode}). Duplicate employee records are blocked.` });
@@ -9398,7 +14599,7 @@ function createApiRouter() {
     }
   });
   router.put("/employees/:id", requirePermission("employees.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid employee ID" });
       return;
@@ -9414,6 +14615,14 @@ function createApiRouter() {
       res.status(404).json({ error: "Employee not found" });
       return;
     }
+    const nextCode = parsed.data.employee_code ? parsed.data.employee_code.trim() : String(existing.employee_code || "");
+    if (nextCode.toLowerCase() !== String(existing.employee_code || "").toLowerCase()) {
+      const codeDup = db.prepare(`SELECT id FROM employees WHERE id != ? AND lower(trim(employee_code)) = lower(trim(?)) LIMIT 1`).get(id, nextCode);
+      if (codeDup) {
+        res.status(409).json({ error: `Employee ID "${nextCode}" is already assigned to another employee.` });
+        return;
+      }
+    }
     const cleanPhone = parsed.data.phone.trim();
     if (cleanPhone) {
       const dup = db.prepare(
@@ -9426,26 +14635,40 @@ function createApiRouter() {
       }
     }
     const hasSchedulePayload = "custom_schedule_enabled" in (req.body || {}) || "shift_start_time" in (req.body || {}) || "shift_end_time" in (req.body || {});
+    const prevStatus = normalizeEmploymentStatus(existing.employment_status, existing.is_active);
+    const nextStatus = parsed.data.employment_status ? parsed.data.employment_status : parsed.data.is_active === 0 && (prevStatus === "Active" || prevStatus === "On Leave") ? "Inactive" : parsed.data.is_active === 1 && prevStatus !== "Active" && prevStatus !== "On Leave" ? "Active" : prevStatus;
+    const syncedActive = statusToIsActive(nextStatus, parsed.data.is_active);
+    const nextFatherName = "father_name" in (req.body || {}) ? parsed.data.father_name ?? "" : String(existing.father_name ?? "");
+    const nextEmail = "email" in (req.body || {}) ? parsed.data.email ?? "" : String(existing.email ?? "");
+    const nextCnic = "cnic" in (req.body || {}) ? parsed.data.cnic ?? "" : String(existing.cnic ?? "");
+    const nextDob = "date_of_birth" in (req.body || {}) ? parsed.data.date_of_birth ?? "" : String(existing.date_of_birth ?? "");
     db.prepare(
       `UPDATE employees
-       SET full_name = ?, designation = ?, department = ?, phone = ?, address = ?,
+       SET employee_code = ?, full_name = ?, father_name = ?, designation = ?, department = ?, phone = ?,
+           email = ?, cnic = ?, date_of_birth = ?, address = ?,
            monthly_salary = ?, salary_type = ?, emergency_contact = ?, notes = ?,
-           joining_date = ?, is_active = ?,
+           joining_date = ?, is_active = ?, employment_status = ?,
            custom_schedule_enabled = ?, shift_start_time = ?, shift_end_time = ?,
            break_duration_minutes = ?, grace_period_minutes = ?, standard_working_hours = ?
        WHERE id = ?`
     ).run(
+      nextCode,
       parsed.data.full_name,
+      nextFatherName,
       parsed.data.designation,
       parsed.data.department,
       parsed.data.phone,
+      nextEmail,
+      nextCnic,
+      nextDob,
       parsed.data.address,
       parsed.data.monthly_salary,
       parsed.data.salary_type,
       parsed.data.emergency_contact,
       parsed.data.notes,
       parsed.data.joining_date,
-      parsed.data.is_active,
+      syncedActive,
+      nextStatus,
       hasSchedulePayload ? parsed.data.custom_schedule_enabled ? 1 : 0 : Number(existing.custom_schedule_enabled ?? 0),
       hasSchedulePayload ? parsed.data.shift_start_time ?? "" : String(existing.shift_start_time ?? ""),
       hasSchedulePayload ? parsed.data.shift_end_time ?? "" : String(existing.shift_end_time ?? ""),
@@ -9454,11 +14677,39 @@ function createApiRouter() {
       hasSchedulePayload ? parsed.data.standard_working_hours ?? null : existing.standard_working_hours !== null && existing.standard_working_hours !== void 0 ? Number(existing.standard_working_hours) : null,
       id
     );
-    if (req.authUser) writeAuditLog(req.authUser, "UPDATE", "Employee", String(existing.employee_code), `Updated employee ${parsed.data.full_name}`);
-    res.json({ employee: db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) });
+    const diffs = diffProfileFields(
+      { ...existing, employment_status: prevStatus },
+      {
+        employee_code: nextCode,
+        full_name: parsed.data.full_name,
+        father_name: nextFatherName,
+        phone: parsed.data.phone,
+        email: nextEmail,
+        cnic: nextCnic,
+        date_of_birth: nextDob,
+        address: parsed.data.address,
+        joining_date: parsed.data.joining_date,
+        designation: parsed.data.designation,
+        department: parsed.data.department,
+        monthly_salary: parsed.data.monthly_salary,
+        salary_type: parsed.data.salary_type,
+        employment_status: nextStatus,
+        emergency_contact: parsed.data.emergency_contact,
+        notes: parsed.data.notes
+      }
+    );
+    if (diffs.length > 0) {
+      writeEmployeeProfileLog(id, "PROFILE_UPDATE", diffs, parsed.data.edit_reason || "Employee updated", req.authUser?.username || "system");
+    }
+    if (req.authUser) writeAuditLog(req.authUser, "UPDATE", "Employee", nextCode, `Updated employee ${parsed.data.full_name}`);
+    const updatedEmp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    const docsCount = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM employee_documents WHERE employee_id = ?`).get(id)?.c ?? 0
+    );
+    res.json({ employee: sanitizeEmployeeRow(updatedEmp, req.authUser, docsCount) });
   });
   router.put("/employees/:id/schedule", requireAnyPermission(["settings.manage", "employees.manage", "attendance.manage"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid employee ID" });
       return;
@@ -9501,7 +14752,8 @@ function createApiRouter() {
         parsed.data.custom_schedule_enabled ? `Set custom duty schedule for ${existing.full_name} (${parsed.data.shift_start_time || "default"} - ${parsed.data.shift_end_time || "default"})` : `Reset ${existing.full_name} to default company duty schedule`
       );
     }
-    res.json({ employee: db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) });
+    const updatedEmp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id);
+    res.json({ employee: sanitizeEmployeeRow(updatedEmp, req.authUser) });
   });
   const ATTENDANCE_ACCESS = ["attendance.manage", "employees.manage", "salaries.view"];
   function normalizeLeaveType(status, leaveType) {
@@ -9509,7 +14761,7 @@ function createApiRouter() {
     return leaveType === "Unpaid" ? "Unpaid" : "Paid";
   }
   function getEmployeeDutySchedule(emp) {
-    const defaults = extractAttendanceSettings(getSettingsMap2());
+    const defaults = extractAttendanceSettings(getSettingsMap3());
     return resolveEmployeeDutySchedule(emp, defaults);
   }
   function computeStoredMetrics(emp, status, checkIn, checkOut) {
@@ -9640,7 +14892,7 @@ function createApiRouter() {
       }
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const attendanceDefaults = extractAttendanceSettings(getSettingsMap2());
+    const attendanceDefaults = extractAttendanceSettings(getSettingsMap3());
     const rawRows = db.prepare(
       `SELECT
            e.id AS employee_id,
@@ -9835,9 +15087,9 @@ function createApiRouter() {
   });
   router.get("/attendance/edit-logs", requireAnyPermission(ATTENDANCE_ACCESS), (req, res) => {
     const db = getDb();
-    const empId = req.query.employee_id ? parseId(String(req.query.employee_id)) : null;
+    const empId = req.query.employee_id ? parseId4(String(req.query.employee_id)) : null;
     const targetDate = String(req.query.date || "").trim();
-    const attendanceId = req.query.attendance_id ? parseId(String(req.query.attendance_id)) : null;
+    const attendanceId = req.query.attendance_id ? parseId4(String(req.query.attendance_id)) : null;
     const conditions = [];
     const params = [];
     if (attendanceId) {
@@ -9880,8 +15132,19 @@ function createApiRouter() {
     const checkOut = parsed.data.status === "Absent" || parsed.data.status === "Leave" || parsed.data.status === "Holiday" ? "" : parsed.data.check_out;
     const actor = req.authUser?.username || "system";
     const existing = db.prepare(`SELECT * FROM attendance_records WHERE employee_id = ? AND attendance_date = ?`).get(parsed.data.employee_id, parsed.data.attendance_date);
-    const metrics = computeStoredMetrics(emp, parsed.data.status, checkIn, checkOut);
-    const isManualEdit = Boolean(parsed.data.manual_edit) || Boolean(
+    const monthKeyForLock = parsed.data.attendance_date.slice(0, 7);
+    const lockedSalary = db.prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`).get(parsed.data.employee_id, monthKeyForLock);
+    if (lockedSalary) {
+      res.status(409).json({ error: `Cannot modify attendance for ${monthKeyForLock} because payroll for this employee is locked. Unlock the salary record first.` });
+      return;
+    }
+    const baseMetrics = computeStoredMetrics(emp, parsed.data.status, checkIn, checkOut);
+    const metrics = {
+      ...baseMetrics,
+      lateMinutes: parsed.data.override_late_minutes !== void 0 && parsed.data.override_late_minutes !== null ? Math.max(0, Math.round(parsed.data.override_late_minutes)) : baseMetrics.lateMinutes,
+      overtimeMinutes: parsed.data.override_overtime_minutes !== void 0 && parsed.data.override_overtime_minutes !== null ? Math.max(0, Math.round(parsed.data.override_overtime_minutes)) : baseMetrics.overtimeMinutes
+    };
+    const isManualEdit = Boolean(parsed.data.manual_edit) || parsed.data.override_late_minutes !== void 0 || parsed.data.override_overtime_minutes !== void 0 || Boolean(
       existing && (existing.check_in !== checkIn || existing.check_out !== checkOut || existing.status !== parsed.data.status)
     );
     const editReason = parsed.data.edit_reason || "";
@@ -9953,7 +15216,81 @@ function createApiRouter() {
         `Marked ${String(emp.full_name)} as ${parsed.data.status}${leaveType !== "None" ? ` (${leaveType})` : ""} on ${parsed.data.attendance_date}${editReason ? ` \u2014 Reason: ${editReason}` : ""}`
       );
     }
-    res.status(200).json({ record: saved, metrics });
+    let draftPayrollRecalculated = false;
+    const draftSal = db.prepare(
+      `SELECT * FROM salary_payments
+         WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'
+         LIMIT 1`
+    ).get(parsed.data.employee_id, monthKeyForLock);
+    if (draftSal) {
+      try {
+        const empFull = emp;
+        const comp = resolveSalaryComputation(
+          db,
+          {
+            employee_id: parsed.data.employee_id,
+            month_label: String(draftSal.month_label || ""),
+            month_key: monthKeyForLock,
+            salary_type: draftSal.salary_type || void 0,
+            working_days: Number(draftSal.working_days || 30) || void 0,
+            base_salary: Number(draftSal.base_salary || empFull.monthly_salary || 0),
+            late_deduction: Number(draftSal.late_deduction_manual || 0) === 1 ? Number(draftSal.late_deduction || 0) : void 0,
+            late_deduction_manual: Number(draftSal.late_deduction_manual || 0) === 1,
+            ot_amount: Number(draftSal.ot_manual || 0) === 1 ? Number(draftSal.ot_amount || 0) : void 0,
+            ot_manual: Number(draftSal.ot_manual || 0) === 1,
+            leave_deduction: Number(draftSal.leave_deduction_manual || 0) === 1 ? Number(draftSal.leave_deduction || 0) : void 0,
+            leave_deduction_manual: Number(draftSal.leave_deduction_manual || 0) === 1,
+            other_allowances: Number(draftSal.other_allowances || 0),
+            other_deductions: Number(draftSal.other_deductions || 0),
+            advance_amount: Number(draftSal.advance_amount || 0),
+            deductions: Number(draftSal.deductions || 0),
+            bonus: Number(draftSal.bonus || 0),
+            manual_adjustment: Number(draftSal.manual_adjustment || 0),
+            adjustment_reason: String(draftSal.adjustment_reason || ""),
+            recalculate_from_attendance: true,
+            use_advanced_formula: true,
+            amount: Number(draftSal.amount || 0),
+            payment_date: String(draftSal.payment_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+            payment_method: String(draftSal.payment_method || "Bank Transfer"),
+            notes: String(draftSal.notes || "")
+          },
+          empFull
+        );
+        db.prepare(
+          `UPDATE salary_payments
+           SET present_days = ?, absent_days = ?, half_days = ?, paid_leave_days = ?, unpaid_leave_days = ?, holiday_days = ?,
+               late_minutes = ?, late_deduction_rate = ?, late_deduction = ?,
+               ot_hours = ?, ot_rate = ?, ot_amount = ?,
+               leave_deduction = ?, attendance_deduction = ?, calculated_payable = ?,
+               net_salary = ?, remaining_salary = ?, status = ?, policy_snapshot_json = ?, updated_at = datetime('now')
+           WHERE id = ? AND COALESCE(is_locked, 0) = 0`
+        ).run(
+          comp.presentDays,
+          comp.absentDays,
+          comp.halfDays,
+          comp.paidLeaveDays,
+          comp.unpaidLeaveDays,
+          comp.holidayDays,
+          comp.lateMinutes,
+          comp.lateDeductionRate,
+          comp.lateDeduction,
+          comp.otHours,
+          comp.otRate,
+          comp.otAmount,
+          comp.leaveDeduction,
+          comp.attendanceDeduction,
+          comp.calculatedPayable,
+          comp.netSalary,
+          comp.remainingSalary,
+          comp.status,
+          comp.policySnapshotJson || String(draftSal.policy_snapshot_json || "{}"),
+          Number(draftSal.id)
+        );
+        draftPayrollRecalculated = true;
+      } catch {
+      }
+    }
+    res.status(200).json({ record: saved, metrics, draft_payroll_recalculated: draftPayrollRecalculated });
   });
   router.post("/attendance/bulk", requireAnyPermission(["attendance.manage", "employees.manage"]), (req, res) => {
     const parsed = attendanceBulkSchema.safeParse(req.body);
@@ -9962,7 +15299,7 @@ function createApiRouter() {
       return;
     }
     const actor = req.authUser?.username || "system";
-    const attendanceDefaults = extractAttendanceSettings(getSettingsMap2());
+    const attendanceDefaults = extractAttendanceSettings(getSettingsMap3());
     try {
       const savedCount = withTransaction((tx) => {
         const getEmp = tx.prepare(`SELECT * FROM employees WHERE id = ?`);
@@ -9986,10 +15323,20 @@ function createApiRouter() {
              marked_by = excluded.marked_by,
              updated_at = datetime('now')`
         );
+        const bulkMonthKey = parsed.data.attendance_date.slice(0, 7);
+        const lockedCheck = tx.prepare(
+          `SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`
+        );
         let count = 0;
+        const skippedLockedIds = [];
+        const touchedEmps = [];
         for (const entry of parsed.data.entries) {
           const emp = getEmp.get(entry.employee_id);
           if (!emp) continue;
+          if (lockedCheck.get(entry.employee_id, bulkMonthKey)) {
+            skippedLockedIds.push(entry.employee_id);
+            continue;
+          }
           const leaveType = normalizeLeaveType(entry.status, entry.leave_type);
           const clearTimes = entry.status === "Absent" || entry.status === "Leave" || entry.status === "Holiday";
           const ci = clearTimes ? "" : entry.check_in;
@@ -10016,20 +15363,94 @@ function createApiRouter() {
             entry.notes,
             actor
           );
+          touchedEmps.push(emp);
           count += 1;
         }
-        if (req.authUser) {
-          writeAuditLog(req.authUser, "BULK_UPSERT", "Attendance", parsed.data.attendance_date, `Saved attendance for ${count} employee(s) on ${parsed.data.attendance_date}`);
+        const getDraft = tx.prepare(
+          `SELECT * FROM salary_payments
+           WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'
+           LIMIT 1`
+        );
+        for (const emp of touchedEmps) {
+          const draftSal = getDraft.get(emp.id, bulkMonthKey);
+          if (!draftSal) continue;
+          try {
+            const comp = resolveSalaryComputation(
+              tx,
+              {
+                employee_id: emp.id,
+                month_label: String(draftSal.month_label || ""),
+                month_key: bulkMonthKey,
+                salary_type: draftSal.salary_type || void 0,
+                working_days: Number(draftSal.working_days || 30) || void 0,
+                base_salary: Number(draftSal.base_salary || emp.monthly_salary || 0),
+                late_deduction: Number(draftSal.late_deduction_manual || 0) === 1 ? Number(draftSal.late_deduction || 0) : void 0,
+                late_deduction_manual: Number(draftSal.late_deduction_manual || 0) === 1,
+                ot_amount: Number(draftSal.ot_manual || 0) === 1 ? Number(draftSal.ot_amount || 0) : void 0,
+                ot_manual: Number(draftSal.ot_manual || 0) === 1,
+                leave_deduction: Number(draftSal.leave_deduction_manual || 0) === 1 ? Number(draftSal.leave_deduction || 0) : void 0,
+                leave_deduction_manual: Number(draftSal.leave_deduction_manual || 0) === 1,
+                other_allowances: Number(draftSal.other_allowances || 0),
+                other_deductions: Number(draftSal.other_deductions || 0),
+                advance_amount: Number(draftSal.advance_amount || 0),
+                deductions: Number(draftSal.deductions || 0),
+                bonus: Number(draftSal.bonus || 0),
+                manual_adjustment: Number(draftSal.manual_adjustment || 0),
+                adjustment_reason: String(draftSal.adjustment_reason || ""),
+                recalculate_from_attendance: true,
+                use_advanced_formula: true,
+                amount: Number(draftSal.amount || 0),
+                payment_date: String(draftSal.payment_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+                payment_method: String(draftSal.payment_method || "Bank Transfer"),
+                notes: String(draftSal.notes || "")
+              },
+              emp
+            );
+            tx.prepare(
+              `UPDATE salary_payments
+               SET present_days = ?, absent_days = ?, half_days = ?, paid_leave_days = ?, unpaid_leave_days = ?, holiday_days = ?,
+                   late_minutes = ?, late_deduction_rate = ?, late_deduction = ?,
+                   ot_hours = ?, ot_rate = ?, ot_amount = ?,
+                   leave_deduction = ?, attendance_deduction = ?, calculated_payable = ?,
+                   net_salary = ?, remaining_salary = ?, status = ?, policy_snapshot_json = ?, updated_at = datetime('now')
+               WHERE id = ? AND COALESCE(is_locked, 0) = 0`
+            ).run(
+              comp.presentDays,
+              comp.absentDays,
+              comp.halfDays,
+              comp.paidLeaveDays,
+              comp.unpaidLeaveDays,
+              comp.holidayDays,
+              comp.lateMinutes,
+              comp.lateDeductionRate,
+              comp.lateDeduction,
+              comp.otHours,
+              comp.otRate,
+              comp.otAmount,
+              comp.leaveDeduction,
+              comp.attendanceDeduction,
+              comp.calculatedPayable,
+              comp.netSalary,
+              comp.remainingSalary,
+              comp.status,
+              comp.policySnapshotJson || String(draftSal.policy_snapshot_json || "{}"),
+              Number(draftSal.id)
+            );
+          } catch {
+          }
         }
-        return count;
+        if (req.authUser) {
+          writeAuditLog(req.authUser, "BULK_UPSERT", "Attendance", parsed.data.attendance_date, `Saved attendance for ${count} employee(s) on ${parsed.data.attendance_date}${skippedLockedIds.length ? ` (skipped ${skippedLockedIds.length} locked)` : ""}`);
+        }
+        return { count, skippedLocked: skippedLockedIds.length };
       });
-      res.json({ saved: savedCount, date: parsed.data.attendance_date });
+      res.json({ saved: savedCount.count, skipped_locked: savedCount.skippedLocked, date: parsed.data.attendance_date });
     } catch {
       res.status(500).json({ error: "Failed to save bulk attendance records." });
     }
   });
   router.put("/attendance/:id", requireAnyPermission(["attendance.manage", "employees.manage"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid attendance ID" });
       return;
@@ -10045,15 +15466,26 @@ function createApiRouter() {
       res.status(404).json({ error: "Attendance record not found" });
       return;
     }
+    const monthKeyForLock = existing.attendance_date.slice(0, 7);
+    const lockedSalary = db.prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`).get(existing.employee_id, monthKeyForLock);
+    if (lockedSalary) {
+      res.status(409).json({ error: `Cannot modify attendance for ${monthKeyForLock} because payroll for this employee is locked. Unlock the salary record first.` });
+      return;
+    }
     const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(existing.employee_id);
     const leaveType = normalizeLeaveType(parsed.data.status, parsed.data.leave_type);
     const clearTimes = parsed.data.status === "Absent" || parsed.data.status === "Leave" || parsed.data.status === "Holiday";
     const nextCheckIn = clearTimes ? "" : parsed.data.check_in;
     const nextCheckOut = clearTimes ? "" : parsed.data.check_out;
-    const metrics = computeStoredMetrics(emp, parsed.data.status, nextCheckIn, nextCheckOut);
+    const baseMetrics = computeStoredMetrics(emp, parsed.data.status, nextCheckIn, nextCheckOut);
+    const metrics = {
+      ...baseMetrics,
+      lateMinutes: parsed.data.override_late_minutes !== void 0 && parsed.data.override_late_minutes !== null ? Math.max(0, Math.round(parsed.data.override_late_minutes)) : baseMetrics.lateMinutes,
+      overtimeMinutes: parsed.data.override_overtime_minutes !== void 0 && parsed.data.override_overtime_minutes !== null ? Math.max(0, Math.round(parsed.data.override_overtime_minutes)) : baseMetrics.overtimeMinutes
+    };
     const actor = req.authUser?.username || "system";
     const editReason = parsed.data.edit_reason || "";
-    const changed = existing.status !== parsed.data.status || existing.check_in !== nextCheckIn || existing.check_out !== nextCheckOut;
+    const changed = existing.status !== parsed.data.status || existing.check_in !== nextCheckIn || existing.check_out !== nextCheckOut || parsed.data.override_late_minutes !== void 0 || parsed.data.override_overtime_minutes !== void 0;
     const isManualEdit = Boolean(parsed.data.manual_edit) || changed;
     db.prepare(
       `UPDATE attendance_records
@@ -10111,6 +15543,80 @@ function createApiRouter() {
         edited_by: actor
       });
     }
+    let draftPayrollRecalculated = false;
+    const draftSal = db.prepare(
+      `SELECT * FROM salary_payments
+         WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'
+         LIMIT 1`
+    ).get(existing.employee_id, monthKeyForLock);
+    if (draftSal && emp) {
+      try {
+        const empFull = emp;
+        const comp = resolveSalaryComputation(
+          db,
+          {
+            employee_id: existing.employee_id,
+            month_label: String(draftSal.month_label || ""),
+            month_key: monthKeyForLock,
+            salary_type: draftSal.salary_type || void 0,
+            working_days: Number(draftSal.working_days || 30) || void 0,
+            base_salary: Number(draftSal.base_salary || empFull.monthly_salary || 0),
+            late_deduction: Number(draftSal.late_deduction_manual || 0) === 1 ? Number(draftSal.late_deduction || 0) : void 0,
+            late_deduction_manual: Number(draftSal.late_deduction_manual || 0) === 1,
+            ot_amount: Number(draftSal.ot_manual || 0) === 1 ? Number(draftSal.ot_amount || 0) : void 0,
+            ot_manual: Number(draftSal.ot_manual || 0) === 1,
+            leave_deduction: Number(draftSal.leave_deduction_manual || 0) === 1 ? Number(draftSal.leave_deduction || 0) : void 0,
+            leave_deduction_manual: Number(draftSal.leave_deduction_manual || 0) === 1,
+            other_allowances: Number(draftSal.other_allowances || 0),
+            other_deductions: Number(draftSal.other_deductions || 0),
+            advance_amount: Number(draftSal.advance_amount || 0),
+            deductions: Number(draftSal.deductions || 0),
+            bonus: Number(draftSal.bonus || 0),
+            manual_adjustment: Number(draftSal.manual_adjustment || 0),
+            adjustment_reason: String(draftSal.adjustment_reason || ""),
+            recalculate_from_attendance: true,
+            use_advanced_formula: true,
+            amount: Number(draftSal.amount || 0),
+            payment_date: String(draftSal.payment_date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+            payment_method: String(draftSal.payment_method || "Bank Transfer"),
+            notes: String(draftSal.notes || "")
+          },
+          empFull
+        );
+        db.prepare(
+          `UPDATE salary_payments
+           SET present_days = ?, absent_days = ?, half_days = ?, paid_leave_days = ?, unpaid_leave_days = ?, holiday_days = ?,
+               late_minutes = ?, late_deduction_rate = ?, late_deduction = ?,
+               ot_hours = ?, ot_rate = ?, ot_amount = ?,
+               leave_deduction = ?, attendance_deduction = ?, calculated_payable = ?,
+               net_salary = ?, remaining_salary = ?, status = ?, policy_snapshot_json = ?, updated_at = datetime('now')
+           WHERE id = ? AND COALESCE(is_locked, 0) = 0`
+        ).run(
+          comp.presentDays,
+          comp.absentDays,
+          comp.halfDays,
+          comp.paidLeaveDays,
+          comp.unpaidLeaveDays,
+          comp.holidayDays,
+          comp.lateMinutes,
+          comp.lateDeductionRate,
+          comp.lateDeduction,
+          comp.otHours,
+          comp.otRate,
+          comp.otAmount,
+          comp.leaveDeduction,
+          comp.attendanceDeduction,
+          comp.calculatedPayable,
+          comp.netSalary,
+          comp.remainingSalary,
+          comp.status,
+          comp.policySnapshotJson || String(draftSal.policy_snapshot_json || "{}"),
+          Number(draftSal.id)
+        );
+        draftPayrollRecalculated = true;
+      } catch {
+      }
+    }
     const updated = db.prepare(`SELECT * FROM attendance_records WHERE id = ?`).get(id);
     if (req.authUser) {
       writeAuditLog(
@@ -10118,13 +15624,13 @@ function createApiRouter() {
         "MANUAL_EDIT",
         "Attendance",
         String(id),
-        `Updated attendance (${existing.attendance_date}) to ${parsed.data.status}${leaveType !== "None" ? ` (${leaveType})` : ""}${nextCheckIn ? ` In:${nextCheckIn}` : ""}${nextCheckOut ? ` Out:${nextCheckOut}` : ""}${editReason ? ` \u2014 ${editReason}` : ""}`
+        `Updated attendance (${existing.attendance_date}) to ${parsed.data.status}${leaveType !== "None" ? ` (${leaveType})` : ""}${nextCheckIn ? ` In:${nextCheckIn}` : ""}${nextCheckOut ? ` Out:${nextCheckOut}` : ""}${editReason ? ` \u2014 ${editReason}` : ""}${draftPayrollRecalculated ? " [Draft payroll recalculated]" : ""}`
       );
     }
-    res.json({ record: updated, metrics });
+    res.json({ record: updated, metrics, draft_payroll_recalculated: draftPayrollRecalculated });
   });
   router.delete("/attendance/:id", requireAnyPermission(["attendance.manage", "employees.manage"]), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid attendance ID" });
       return;
@@ -10133,6 +15639,12 @@ function createApiRouter() {
     const existing = db.prepare(`SELECT id, employee_id, attendance_date FROM attendance_records WHERE id = ?`).get(id);
     if (!existing) {
       res.status(404).json({ error: "Attendance record not found" });
+      return;
+    }
+    const monthKeyForLock = existing.attendance_date.slice(0, 7);
+    const lockedSalary = db.prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`).get(existing.employee_id, monthKeyForLock);
+    if (lockedSalary) {
+      res.status(409).json({ error: `Cannot delete attendance for ${monthKeyForLock} because payroll for this employee is locked. Unlock the salary record first.` });
       return;
     }
     db.prepare(`DELETE FROM attendance_records WHERE id = ?`).run(id);
@@ -10148,7 +15660,7 @@ function createApiRouter() {
     const department = String(req.query.department || "").trim();
     const { from, to, daysInMonth } = getMonthDateBounds(monthKey);
     const db = getDb();
-    const attendanceDefaults = extractAttendanceSettings(getSettingsMap2());
+    const attendanceDefaults = extractAttendanceSettings(getSettingsMap3());
     const empConditions = [`(e.is_active = 1 OR EXISTS (SELECT 1 FROM attendance_records ar2 WHERE ar2.employee_id = e.id AND ar2.attendance_date BETWEEN ? AND ?))`];
     const empParams = [from, to];
     if (search) {
@@ -10232,7 +15744,7 @@ function createApiRouter() {
     });
   });
   router.get("/attendance/employee/:id", requireAnyPermission(ATTENDANCE_ACCESS), (req, res) => {
-    const empId = parseId(req.params.id);
+    const empId = parseId4(req.params.id);
     if (!empId) {
       res.status(400).json({ error: "Invalid employee ID" });
       return;
@@ -10261,12 +15773,15 @@ function createApiRouter() {
         schedule,
         currentStatus: rec.status
       });
+      const isManual = Number(rec.is_manual_edit || 0) === 1;
+      const storedLate = Math.max(0, Number(rec.late_minutes || 0));
+      const storedOt = Math.max(0, Number(rec.overtime_minutes || 0));
       return {
         ...rec,
-        late_minutes: metrics.lateMinutes,
+        late_minutes: isManual ? storedLate : storedLate > 0 && metrics.lateMinutes === 0 ? storedLate : metrics.lateMinutes,
         early_departure_minutes: metrics.earlyDepartureMinutes,
-        overtime_minutes: metrics.overtimeMinutes,
-        work_minutes: metrics.workMinutes,
+        overtime_minutes: isManual ? storedOt : storedOt > 0 && metrics.overtimeMinutes === 0 ? storedOt : metrics.overtimeMinutes,
+        work_minutes: metrics.workMinutes > 0 ? metrics.workMinutes : Math.max(0, Number(rec.work_minutes || 0)),
         break_minutes: metrics.breakMinutes
       };
     });
@@ -10322,7 +15837,7 @@ function createApiRouter() {
     return { records, summary, lateRecords };
   }
   router.get("/attendance/salary-preview", requirePermission("salaries.view"), (req, res) => {
-    const empId = parseId(String(req.query.employee_id || ""));
+    const empId = parseId4(String(req.query.employee_id || ""));
     if (!empId) {
       res.status(400).json({ error: "Invalid employee ID" });
       return;
@@ -10342,72 +15857,96 @@ function createApiRouter() {
     const effectiveBase = Number.isFinite(rawBase) && rawBase >= 0 ? rawBase : Number(emp.monthly_salary || 0);
     const rawOtRate = req.query.ot_rate !== void 0 && req.query.ot_rate !== "" ? Number(req.query.ot_rate) : void 0;
     const rawLateRate = req.query.late_rate_per_min !== void 0 && req.query.late_rate_per_min !== "" ? Number(req.query.late_rate_per_min) : void 0;
-    const schedule = getEmployeeDutySchedule(emp);
-    const { summary, lateRecords } = getEmployeeMonthlyAttendanceWithMetrics(db, empId, monthKey, schedule);
+    const settingsRows = db.prepare(`SELECT setting_key, setting_value FROM company_settings`).all();
+    const sMap = {};
+    for (const r of settingsRows) sMap[r.setting_key] = r.setting_value;
+    const globals = extractGlobalPayrollSettings(sMap);
+    const basePolicy = resolveEmployeePolicy(
+      emp,
+      globals
+    );
+    const effectivePolicy = {
+      ...basePolicy,
+      workingDays: Number.isFinite(rawWorkingDays) && rawWorkingDays >= 1 && rawWorkingDays <= 31 ? Math.floor(rawWorkingDays) : basePolicy.workingDays,
+      lateRatePerMinute: Number.isFinite(rawLateRate) && Number(rawLateRate) >= 0 ? Number(rawLateRate) : basePolicy.lateRatePerMinute
+    };
+    const { summary, lateRecords } = getEmployeeMonthlyAttendanceWithMetrics(db, empId, monthKey, effectivePolicy);
     const otHours = Math.round((summary.totalOvertimeMinutes || 0) / 60 * 100) / 100;
-    const adv = calculateAdvancedSalary({
-      salaryType: emp.salary_type || "Monthly",
+    const calc = computePolicySalary({
+      salaryType: emp.salary_type || globals.salaryDefaultType || "Monthly",
       baseSalary: effectiveBase,
-      workingDays,
-      standardHours: schedule.standardHours,
+      policy: effectivePolicy,
       presentDays: summary.presentDays,
       absentDays: summary.absentDays,
       halfDays: summary.halfDays,
       paidLeaveDays: summary.paidLeaveDays,
       unpaidLeaveDays: summary.unpaidLeaveDays,
       holidayDays: summary.holidayDays,
+      totalWorkMinutes: summary.totalWorkMinutes,
+      lateDays: summary.lateDays,
       lateMinutes: summary.totalLateMinutes || 0,
-      lateDeductionRate: Number.isFinite(rawLateRate) && Number(rawLateRate) >= 0 ? Number(rawLateRate) : void 0,
-      otHours,
-      otRate: Number.isFinite(rawOtRate) && Number(rawOtRate) >= 0 ? Number(rawOtRate) : void 0,
+      normalOtHours: otHours,
+      normalOtRateOverride: Number.isFinite(rawOtRate) && Number(rawOtRate) > 0 ? Number(rawOtRate) : null,
+      holidayOtHours: 0,
+      bonus: 0,
+      otherAllowances: 0,
+      advanceAmount: 0,
+      otherDeductions: 0,
+      manualAdjustment: 0,
       paidAmount: 0
     });
+    const attDedTotal = Math.round((calc.lateDeduction + calc.leaveDeduction + calc.absentHalfDeduction) * 100) / 100;
+    const unpaidDayUnits = Math.round((summary.absentDays + summary.unpaidLeaveDays + summary.halfDays * effectivePolicy.halfDayDeductionFactor) * 100) / 100;
     res.json({
       employee_id: emp.id,
       month: monthKey,
       month_label: monthKeyToLabel(monthKey),
-      salary_type: adv.salaryType,
+      salary_type: calc.rates.salaryType,
       base_rate: effectiveBase,
-      working_days: workingDays,
-      standard_hours: schedule.standardHours,
+      working_days: effectivePolicy.workingDays,
+      standard_hours: effectivePolicy.standardHours,
       summary,
       late_records: lateRecords,
       defaults: {
-        dailySalary: adv.dailySalary,
-        hourlyRate: adv.hourlyRate,
-        lateRatePerMinute: adv.lateDeductionRate,
-        lateMinutes: adv.lateMinutes,
-        lateDeduction: adv.lateDeduction,
-        otHours: adv.otHours,
-        otRate: adv.otRate,
-        otAmount: adv.otAmount,
-        paidLeaveDays: adv.paidLeaveDays,
-        unpaidLeaveDays: adv.unpaidLeaveDays,
-        leaveDeduction: adv.leaveDeduction,
-        absentHalfDeduction: adv.absentHalfDeduction,
-        netSalary: adv.netSalary
+        dailySalary: calc.rates.dailySalary,
+        hourlyRate: calc.rates.hourlyRate,
+        salaryDivisor: calc.rates.salaryDivisor,
+        overtimeDivisor: calc.rates.overtimeDivisor,
+        lateDeductionDivisor: calc.rates.lateDeductionDivisor,
+        leaveDeductionDays: effectivePolicy.leaveDeductionDays,
+        lateRatePerMinute: calc.rates.perMinuteRate,
+        lateMinutes: summary.totalLateMinutes || 0,
+        lateDeduction: calc.autoLateDeduction,
+        otHours: calc.totalOtHours,
+        otRate: calc.normalOtRate,
+        otAmount: calc.totalOtAmount,
+        paidLeaveDays: summary.paidLeaveDays,
+        unpaidLeaveDays: summary.unpaidLeaveDays,
+        leaveDeduction: calc.autoLeaveDeduction,
+        absentHalfDeduction: calc.absentHalfDeduction,
+        netSalary: calc.netSalary
       },
       calculation: {
-        salaryType: adv.salaryType,
-        dailyRate: adv.dailySalary,
-        hourlyRate: adv.hourlyRate,
-        lateRatePerMinute: adv.lateDeductionRate,
-        effectivePaidDays: adv.effectivePaidDays,
-        unpaidDayUnits: adv.unpaidDayUnits,
-        attendanceDeduction: adv.attendanceDeduction,
-        earnedPayable: adv.earnedPayable,
-        lateMinutes: adv.lateMinutes,
-        lateDeduction: adv.lateDeduction,
-        otHours: adv.otHours,
-        otRate: adv.otRate,
-        otAmount: adv.otAmount,
-        leaveDeduction: adv.leaveDeduction,
-        absentHalfDeduction: adv.absentHalfDeduction,
-        otherAllowances: adv.otherAllowances,
-        otherDeductions: adv.otherDeductions,
-        netPayable: adv.netSalary,
-        remainingSalary: adv.remainingSalary,
-        status: adv.status
+        salaryType: calc.rates.salaryType,
+        dailyRate: calc.rates.dailySalary,
+        hourlyRate: calc.rates.hourlyRate,
+        lateRatePerMinute: calc.rates.perMinuteRate,
+        effectivePaidDays: summary.effectivePaidDays,
+        unpaidDayUnits,
+        attendanceDeduction: attDedTotal,
+        earnedPayable: calc.earnedBase,
+        lateMinutes: summary.totalLateMinutes || 0,
+        lateDeduction: calc.lateDeduction,
+        otHours: calc.totalOtHours,
+        otRate: calc.normalOtRate,
+        otAmount: calc.totalOtAmount,
+        leaveDeduction: calc.leaveDeduction,
+        absentHalfDeduction: calc.absentHalfDeduction,
+        otherAllowances: 0,
+        otherDeductions: 0,
+        netPayable: calc.netSalary,
+        remainingSalary: calc.remainingSalary,
+        status: calc.status
       }
     });
   });
@@ -10434,6 +15973,7 @@ function createApiRouter() {
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     const rows = getDb().prepare(
       `SELECT sp.*, e.employee_code, e.full_name AS employee_name, e.designation, e.department,
+                e.photo_blob, e.photo_mime,
                 COALESCE(NULLIF(sp.salary_type, ''), e.salary_type, 'Monthly') AS salary_type
          FROM salary_payments sp
          JOIN employees e ON e.id = sp.employee_id
@@ -10443,8 +15983,13 @@ function createApiRouter() {
       const paid = Number(s.amount || 0);
       const remaining = Number(s.remaining_salary || 0);
       const netSalary = Number(s.net_salary || 0) > 0 || paid === 0 && remaining === 0 ? Number(s.net_salary || 0) : Math.round((paid + remaining) * 100) / 100;
+      const copy = { ...s };
+      const employeePhotoDataUrl = blobToDataUrl(copy.photo_blob, copy.photo_mime);
+      delete copy.photo_blob;
+      delete copy.photo_mime;
       return {
-        ...s,
+        ...copy,
+        employee_photo_data_url: employeePhotoDataUrl,
         net_salary: netSalary,
         payment_status: derivePaymentStatus(netSalary, paid)
       };
@@ -10508,7 +16053,7 @@ function createApiRouter() {
     return diffs;
   }
   router.get("/salaries/:id/details", requirePermission("salaries.view"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid salary record ID" });
       return;
@@ -10526,7 +16071,7 @@ function createApiRouter() {
       return;
     }
     const employee = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(Number(salary.employee_id));
-    const schedule = getEmployeeDutySchedule(employee);
+    const schedule = getEmployeeDutySchedule(employee ?? null);
     const monthKey = isValidMonthKey(String(salary.month_key || "")) ? String(salary.month_key) : monthLabelToKey(String(salary.month_label || ""));
     const { summary, lateRecords } = monthKey ? getEmployeeMonthlyAttendanceWithMetrics(db, Number(salary.employee_id), monthKey, schedule) : {
       summary: summarizeAttendanceRecords([], toMonthKey()),
@@ -10540,20 +16085,23 @@ function createApiRouter() {
     const paid = Number(salary.amount || 0);
     const remaining = Number(salary.remaining_salary || 0);
     const netSalary = Number(salary.net_salary || 0) > 0 || paid === 0 && remaining === 0 ? Number(salary.net_salary || 0) : Math.round((paid + remaining) * 100) / 100;
+    const safeEmployee = employee ? sanitizeEmployeeRow(employee, req.authUser) : void 0;
+    const empPhotoDataUrl = safeEmployee ? String(safeEmployee.photo_data_url || "") : "";
     res.json({
       salary: {
         ...salary,
+        employee_photo_data_url: empPhotoDataUrl,
         net_salary: netSalary,
         payment_status: derivePaymentStatus(netSalary, paid)
       },
-      employee,
+      employee: safeEmployee,
       adjustment_logs: logs,
       late_records: lateRecords,
       attendance_summary: summary
     });
   });
   router.get("/employees/:id/late-history", requirePermission("salaries.view"), (req, res) => {
-    const empId = parseId(req.params.id);
+    const empId = parseId4(req.params.id);
     if (!empId) {
       res.status(400).json({ error: "Invalid employee ID" });
       return;
@@ -10617,7 +16165,7 @@ function createApiRouter() {
     const defaultWorkingDays = resolvedMonthKey ? getDaysInMonth(resolvedMonthKey) : 30;
     const workingDays = data.working_days || defaultWorkingDays;
     const schedule = getEmployeeDutySchedule(emp);
-    const hasAdvancedFields = data.use_advanced_formula === true || data.late_minutes !== void 0 || data.late_deduction !== void 0 || data.late_deduction_rate !== void 0 || data.late_deduction_manual !== void 0 || data.ot_hours !== void 0 || data.ot_rate !== void 0 || data.ot_amount !== void 0 || data.ot_manual !== void 0 || data.leave_deduction !== void 0 || data.leave_deduction_manual !== void 0 || (data.other_allowances ?? 0) > 0 || (data.other_deductions ?? 0) > 0 || data.paid_leave_days !== void 0 || data.unpaid_leave_days !== void 0;
+    const hasAdvancedFields = data.use_advanced_formula === true || data.late_minutes !== void 0 || data.late_deduction !== void 0 || data.late_deduction_rate !== void 0 || data.late_deduction_manual !== void 0 || data.ot_hours !== void 0 || data.ot_rate !== void 0 || data.ot_amount !== void 0 || data.ot_manual !== void 0 || data.leave_deduction !== void 0 || data.leave_deduction_manual !== void 0 || (data.other_allowances ?? 0) > 0 || (data.other_deductions ?? 0) > 0 || (data.loan_deduction ?? 0) > 0 || data.paid_leave_days !== void 0 || data.unpaid_leave_days !== void 0;
     let presentDays = 0;
     let absentDays = 0;
     let halfDays = 0;
@@ -10648,64 +16196,90 @@ function createApiRouter() {
       const resolvedHoliday = data.holiday_days !== void 0 ? data.holiday_days : holidayDays;
       const resolvedLateMins = data.late_minutes !== void 0 ? data.late_minutes : attendanceLateMinutes;
       const resolvedOtHours = data.ot_hours !== void 0 ? data.ot_hours : attendanceOtHours;
-      const adv = calculateAdvancedSalary({
+      const settingsRows = db.prepare(`SELECT setting_key, setting_value FROM company_settings`).all();
+      const sMap = {};
+      for (const r of settingsRows) sMap[r.setting_key] = r.setting_value;
+      const globals = extractGlobalPayrollSettings(sMap);
+      const basePolicy = resolveEmployeePolicy(
+        emp,
+        globals
+      );
+      const effectivePolicy = {
+        ...basePolicy,
+        workingDays: data.working_days ?? basePolicy.workingDays,
+        overtimeDivisor: data.overtime_divisor ?? basePolicy.overtimeDivisor,
+        lateDeductionDivisor: data.late_deduction_divisor ?? basePolicy.lateDeductionDivisor,
+        lateDeductionMode: data.late_deduction_mode || basePolicy.lateDeductionMode
+      };
+      const resolvedLateDays = Math.max(0, Number(data.late_days ?? (resolvedLateMins > 0 ? 1 : 0)));
+      const requestedLoanDed = Math.max(0, Number(data.loan_deduction || 0));
+      const activeLoanForEmp = requestedLoanDed > 0 ? getEmployeeActiveLoan(db, emp.id) : null;
+      const effectiveLoanId = data.loan_id !== void 0 && data.loan_id !== null ? data.loan_id : activeLoanForEmp?.id ?? null;
+      const cappedLoanDed = activeLoanForEmp && (!data.loan_id || Number(data.loan_id) === Number(activeLoanForEmp.id)) ? Math.round(Math.min(requestedLoanDed, Number(activeLoanForEmp.outstanding_balance || 0)) * 100) / 100 : requestedLoanDed;
+      const policyCalc = computePolicySalary({
         salaryType,
         baseSalary: data.base_salary,
-        workingDays,
-        standardHours: schedule.standardHours,
+        policy: effectivePolicy,
         presentDays: resolvedPresent,
         absentDays: resolvedAbsent,
         halfDays: resolvedHalf,
         paidLeaveDays: resolvedPaidLeave,
         unpaidLeaveDays: resolvedUnpaidLeave,
         holidayDays: resolvedHoliday,
-        hasAttendanceSync: hasAttendanceRecords || resolvedPresent > 0 || resolvedAbsent > 0 || resolvedHalf > 0 || resolvedPaidLeave > 0 || resolvedUnpaidLeave > 0 || resolvedHoliday > 0,
+        lateDays: resolvedLateDays,
         lateMinutes: resolvedLateMins,
-        lateDeductionRate: data.late_deduction_rate,
-        lateDeduction: data.late_deduction,
-        lateDeductionManual: data.late_deduction_manual,
-        otHours: resolvedOtHours,
-        otRate: data.ot_rate,
-        otAmount: data.ot_amount,
-        otManual: data.ot_manual,
-        leaveDeduction: data.leave_deduction,
-        leaveDeductionManual: data.leave_deduction_manual,
+        lateDeductionOverride: data.late_deduction_manual ? data.late_deduction ?? 0 : null,
+        normalOtHours: resolvedOtHours,
+        normalOtRateOverride: data.ot_rate !== void 0 && data.ot_rate > 0 ? data.ot_rate : null,
+        holidayOtHours: 0,
+        otAmountOverride: data.ot_manual ? data.ot_amount ?? 0 : null,
+        leaveDeductionOverride: data.leave_deduction_manual ? data.leave_deduction ?? 0 : null,
+        bonus: data.bonus || 0,
         otherAllowances: data.other_allowances || 0,
+        advanceAmount: data.advance_amount || 0,
+        loanDeduction: cappedLoanDed,
         otherDeductions: data.other_deductions || 0,
-        bonus: data.bonus,
-        advanceAmount: data.advance_amount,
-        deductions: data.deductions,
+        legacyDeductions: data.deductions || 0,
         manualAdjustment: data.manual_adjustment || 0,
-        paidAmount: data.amount
+        paidAmount: data.amount || 0
+      });
+      const attendanceDeduction = Math.round((policyCalc.lateDeduction + policyCalc.leaveDeduction + policyCalc.absentHalfDeduction) * 100) / 100;
+      const policySnapshotJson = JSON.stringify({
+        ...policyCalc.policySnapshot,
+        loan_deduction: policyCalc.loanDeduction
       });
       return {
         monthKey: resolvedMonthKey,
-        salaryType: adv.salaryType,
-        workingDays,
+        salaryType: policyCalc.rates.salaryType,
+        workingDays: effectivePolicy.workingDays,
         presentDays: resolvedPresent,
         absentDays: resolvedAbsent,
         halfDays: resolvedHalf,
-        paidLeaveDays: adv.paidLeaveDays,
-        unpaidLeaveDays: adv.unpaidLeaveDays,
+        paidLeaveDays: resolvedPaidLeave,
+        unpaidLeaveDays: resolvedUnpaidLeave,
         holidayDays: resolvedHoliday,
-        lateMinutes: adv.lateMinutes,
-        lateDeductionRate: adv.lateDeductionRate,
-        lateDeduction: adv.lateDeduction,
-        lateDeductionManual: adv.lateDeductionManual ? 1 : 0,
-        otHours: adv.otHours,
-        otRate: adv.otRate,
-        otAmount: adv.otAmount,
-        otManual: adv.otManual ? 1 : 0,
-        leaveDeduction: adv.leaveDeduction,
-        leaveDeductionManual: adv.leaveDeductionManual ? 1 : 0,
-        otherAllowances: adv.otherAllowances,
-        otherDeductions: adv.otherDeductions,
-        attendanceDeduction: adv.attendanceDeduction,
-        calculatedPayable: adv.earnedPayable,
+        lateMinutes: resolvedLateMins,
+        lateDeductionRate: policyCalc.lateDeductionRate,
+        lateDeduction: policyCalc.lateDeduction,
+        lateDeductionManual: data.late_deduction_manual ? 1 : 0,
+        otHours: policyCalc.totalOtHours,
+        otRate: policyCalc.normalOtRate,
+        otAmount: policyCalc.totalOtAmount,
+        otManual: data.ot_manual ? 1 : 0,
+        leaveDeduction: policyCalc.leaveDeduction,
+        leaveDeductionManual: data.leave_deduction_manual ? 1 : 0,
+        otherAllowances: Math.max(0, data.other_allowances || 0),
+        otherDeductions: Math.max(0, data.other_deductions || 0),
+        loanId: effectiveLoanId,
+        loanDeduction: policyCalc.loanDeduction,
+        loanDeductionManual: data.loan_deduction_manual ? 1 : 0,
+        attendanceDeduction,
+        calculatedPayable: policyCalc.earnedBase,
         manualAdjustment: data.manual_adjustment || 0,
-        netSalary: adv.netSalary,
-        remainingSalary: adv.remainingSalary,
-        status: adv.status
+        netSalary: policyCalc.netSalary,
+        remainingSalary: policyCalc.remainingSalary,
+        status: policyCalc.status,
+        policySnapshotJson
       };
     }
     const useAttendanceCalc = Boolean(resolvedMonthKey) && data.recalculate_from_attendance !== false && (salaryType === "Daily" || presentDays > 0 || absentDays > 0 || halfDays > 0 || paidLeaveDays > 0 || unpaidLeaveDays > 0 || holidayDays > 0);
@@ -10748,12 +16322,22 @@ function createApiRouter() {
         leaveDeductionManual: 0,
         otherAllowances: 0,
         otherDeductions: 0,
+        loanId: null,
+        loanDeduction: 0,
+        loanDeductionManual: 0,
         attendanceDeduction: attCalc.attendanceDeduction,
         calculatedPayable: attCalc.earnedPayable,
         manualAdjustment: data.manual_adjustment || 0,
         netSalary: attCalc.netPayable,
         remainingSalary: attCalc.remainingSalary,
-        status: attCalc.status
+        status: attCalc.status,
+        policySnapshotJson: JSON.stringify({
+          captured_at: (/* @__PURE__ */ new Date()).toISOString(),
+          salary_type: attCalc.salaryType,
+          working_days: workingDays,
+          salary_divisor: workingDays,
+          daily_salary: attCalc.dailyRate
+        })
       };
     }
     const legacy = calculateSalaryTotals({
@@ -10785,15 +16369,24 @@ function createApiRouter() {
       leaveDeductionManual: 0,
       otherAllowances: 0,
       otherDeductions: 0,
+      loanId: null,
+      loanDeduction: 0,
+      loanDeductionManual: 0,
       attendanceDeduction: 0,
       calculatedPayable: data.base_salary,
       manualAdjustment: data.manual_adjustment || 0,
       netSalary: legacy.netPayable,
       remainingSalary: legacy.remainingSalary,
-      status: legacy.status
+      status: legacy.status,
+      policySnapshotJson: JSON.stringify({
+        captured_at: (/* @__PURE__ */ new Date()).toISOString(),
+        salary_type: salaryType,
+        working_days: workingDays,
+        salary_divisor: workingDays
+      })
     };
   }
-  router.post("/salaries", requirePermission("salaries.view"), (req, res) => {
+  router.post("/salaries", requireAnyPermission(["salaries.edit", "salaries.approve"]), (req, res) => {
     const parsed = salaryPaymentSchema.safeParse(req.body);
     if (!parsed.success) {
       handleZodError(res, parsed.error);
@@ -10808,6 +16401,14 @@ function createApiRouter() {
     const comp = resolveSalaryComputation(db, parsed.data, emp);
     const monthLabel = parsed.data.month_label || (comp.monthKey ? monthKeyToLabel(comp.monthKey) : "");
     const editor = req.authUser?.username || "system";
+    const lateDaysVal = parsed.data.late_days ?? 0;
+    const lateModeVal = parsed.data.late_deduction_mode || "per_minute";
+    const normalOtHoursVal = parsed.data.normal_ot_hours ?? comp.otHours;
+    const normalOtRateVal = parsed.data.normal_ot_rate ?? comp.otRate;
+    const normalOtAmountVal = parsed.data.normal_ot_amount ?? comp.otAmount;
+    const holidayOtHoursVal = parsed.data.holiday_ot_hours ?? 0;
+    const holidayOtRateVal = parsed.data.holiday_ot_rate ?? 0;
+    const holidayOtAmountVal = parsed.data.holiday_ot_amount ?? 0;
     try {
       let createdId = 0;
       db.exec("BEGIN");
@@ -10816,14 +16417,16 @@ function createApiRouter() {
           `INSERT INTO salary_payments (
               employee_id, month_label, month_key, salary_type, working_days,
               present_days, absent_days, half_days, paid_leave_days, unpaid_leave_days, holiday_days,
-              late_minutes, late_deduction_rate, late_deduction, late_deduction_manual,
+              late_minutes, late_days, late_deduction_mode, late_deduction_rate, late_deduction, late_deduction_manual,
               ot_hours, ot_rate, ot_amount, ot_manual,
+              normal_ot_hours, normal_ot_rate, normal_ot_amount,
+              holiday_ot_hours, holiday_ot_rate, holiday_ot_amount,
               leave_deduction, leave_deduction_manual,
               other_allowances, other_deductions,
               attendance_deduction, calculated_payable, manual_adjustment, adjustment_reason,
-              base_salary, advance_amount, deductions, bonus, net_salary, amount, remaining_salary,
-              payment_date, payment_method, status, notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+              base_salary, advance_amount, loan_id, loan_deduction, loan_deduction_manual, deductions, bonus, net_salary, amount, remaining_salary,
+              payment_date, payment_method, status, approval_status, policy_snapshot_json, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, ?, datetime('now'))`
         ).run(
           parsed.data.employee_id,
           monthLabel,
@@ -10837,6 +16440,8 @@ function createApiRouter() {
           comp.unpaidLeaveDays,
           comp.holidayDays,
           comp.lateMinutes,
+          lateDaysVal,
+          lateModeVal,
           comp.lateDeductionRate,
           comp.lateDeduction,
           comp.lateDeductionManual,
@@ -10844,6 +16449,12 @@ function createApiRouter() {
           comp.otRate,
           comp.otAmount,
           comp.otManual,
+          normalOtHoursVal,
+          normalOtRateVal,
+          normalOtAmountVal,
+          holidayOtHoursVal,
+          holidayOtRateVal,
+          holidayOtAmountVal,
           comp.leaveDeduction,
           comp.leaveDeductionManual,
           comp.otherAllowances,
@@ -10854,6 +16465,9 @@ function createApiRouter() {
           parsed.data.adjustment_reason || "",
           parsed.data.base_salary,
           parsed.data.advance_amount,
+          comp.loanId,
+          comp.loanDeduction,
+          comp.loanDeductionManual,
           parsed.data.deductions,
           parsed.data.bonus,
           comp.netSalary,
@@ -10862,14 +16476,36 @@ function createApiRouter() {
           parsed.data.payment_date,
           parsed.data.payment_method,
           comp.status,
+          comp.policySnapshotJson || "{}",
           parsed.data.notes
         );
         createdId = Number(info.lastInsertRowid);
+        if ((comp.status === "Paid" || parsed.data.amount > 0) && comp.loanDeduction > 0) {
+          const loanResult = applyLoanDeductionForConfirmedSalary(db, {
+            employeeId: parsed.data.employee_id,
+            salaryId: createdId,
+            monthLabel,
+            paymentDate: parsed.data.payment_date,
+            requestedAmount: comp.loanDeduction,
+            loanId: comp.loanId,
+            actor: editor
+          });
+          if (loanResult.applied && loanResult.loanId && loanResult.amount !== comp.loanDeduction) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ?, loan_deduction = ? WHERE id = ?`).run(
+              loanResult.loanId,
+              loanResult.amount,
+              createdId
+            );
+          } else if (loanResult.applied && loanResult.loanId && !comp.loanId) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ? WHERE id = ?`).run(loanResult.loanId, createdId);
+          }
+        }
         const initialChanges = [
           { field: "base_salary", label: "Basic Salary", previous: 0, next: parsed.data.base_salary },
           ...comp.otAmount > 0 ? [{ field: "ot_amount", label: "OT Amount", previous: 0, next: comp.otAmount }] : [],
           ...comp.lateDeduction > 0 ? [{ field: "late_deduction", label: "Late Deduction", previous: 0, next: comp.lateDeduction }] : [],
           ...comp.leaveDeduction > 0 ? [{ field: "leave_deduction", label: "Leave Deduction", previous: 0, next: comp.leaveDeduction }] : [],
+          ...comp.loanDeduction > 0 ? [{ field: "loan_deduction", label: "Loan Installment", previous: 0, next: comp.loanDeduction }] : [],
           ...comp.otherAllowances > 0 ? [{ field: "other_allowances", label: "Other Allowances", previous: 0, next: comp.otherAllowances }] : [],
           ...comp.otherDeductions > 0 ? [{ field: "other_deductions", label: "Other Deductions", previous: 0, next: comp.otherDeductions }] : [],
           { field: "net_salary", label: "Net Payable Salary", previous: 0, next: comp.netSalary },
@@ -10930,8 +16566,8 @@ function createApiRouter() {
       res.status(500).json({ error: "Failed to save salary entry." });
     }
   });
-  router.put("/salaries/:id", requirePermission("salaries.view"), (req, res) => {
-    const id = parseId(req.params.id);
+  router.put("/salaries/:id", requireAnyPermission(["salaries.edit", "salaries.approve"]), (req, res) => {
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid salary record ID" });
       return;
@@ -10945,6 +16581,10 @@ function createApiRouter() {
     const existing = db.prepare(`SELECT * FROM salary_payments WHERE id = ?`).get(id);
     if (!existing) {
       res.status(404).json({ error: "Salary record not found" });
+      return;
+    }
+    if (Number(existing.is_locked || 0) === 1) {
+      res.status(409).json({ error: "This salary record is finalized and locked. Unlock it first before making changes." });
       return;
     }
     const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(parsed.data.employee_id);
@@ -10973,6 +16613,7 @@ function createApiRouter() {
       other_deductions: comp.otherDeductions,
       bonus: parsed.data.bonus,
       advance_amount: parsed.data.advance_amount,
+      loan_deduction: comp.loanDeduction,
       deductions: parsed.data.deductions,
       manual_adjustment: comp.manualAdjustment,
       net_salary: comp.netSalary,
@@ -11005,8 +16646,8 @@ function createApiRouter() {
                leave_deduction = ?, leave_deduction_manual = ?,
                other_allowances = ?, other_deductions = ?,
                attendance_deduction = ?, calculated_payable = ?, manual_adjustment = ?, adjustment_reason = ?,
-               base_salary = ?, advance_amount = ?, deductions = ?, bonus = ?, net_salary = ?, amount = ?, remaining_salary = ?,
-               payment_date = ?, payment_method = ?, status = ?, notes = ?, updated_at = datetime('now')
+               base_salary = ?, advance_amount = ?, loan_id = ?, loan_deduction = ?, loan_deduction_manual = ?, deductions = ?, bonus = ?, net_salary = ?, amount = ?, remaining_salary = ?,
+               payment_date = ?, payment_method = ?, status = ?, policy_snapshot_json = ?, notes = ?, updated_at = datetime('now')
            WHERE id = ?`
         ).run(
           parsed.data.employee_id,
@@ -11038,6 +16679,9 @@ function createApiRouter() {
           parsed.data.adjustment_reason || "",
           parsed.data.base_salary,
           parsed.data.advance_amount,
+          comp.loanId,
+          comp.loanDeduction,
+          comp.loanDeductionManual,
           parsed.data.deductions,
           parsed.data.bonus,
           comp.netSalary,
@@ -11046,9 +16690,30 @@ function createApiRouter() {
           parsed.data.payment_date,
           parsed.data.payment_method,
           comp.status,
+          comp.policySnapshotJson || "{}",
           parsed.data.notes,
           id
         );
+        if ((comp.status === "Paid" || parsed.data.amount > 0) && comp.loanDeduction > 0) {
+          const loanResult = applyLoanDeductionForConfirmedSalary(db, {
+            employeeId: parsed.data.employee_id,
+            salaryId: id,
+            monthLabel,
+            paymentDate: parsed.data.payment_date,
+            requestedAmount: comp.loanDeduction,
+            loanId: comp.loanId,
+            actor: editor
+          });
+          if (loanResult.applied && loanResult.loanId && loanResult.amount !== comp.loanDeduction) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ?, loan_deduction = ? WHERE id = ?`).run(
+              loanResult.loanId,
+              loanResult.amount,
+              id
+            );
+          } else if (loanResult.applied && loanResult.loanId && !comp.loanId) {
+            db.prepare(`UPDATE salary_payments SET loan_id = ? WHERE id = ?`).run(loanResult.loanId, id);
+          }
+        }
         if (diffs.length > 0 || (parsed.data.adjustment_reason || "").trim()) {
           db.prepare(
             `INSERT INTO salary_adjustment_logs (
@@ -11112,7 +16777,7 @@ function createApiRouter() {
     }
   });
   router.get("/settings", (_req, res) => {
-    res.json({ settings: getSettingsMap2() });
+    res.json({ settings: getSettingsMap3() });
   });
   router.put("/settings", requirePermission("settings.manage"), (req, res) => {
     const parsed = settingsSchema.safeParse(req.body);
@@ -11149,7 +16814,42 @@ function createApiRouter() {
       "attendance_office_end",
       "attendance_break_minutes",
       "attendance_grace_minutes",
-      "attendance_standard_hours"
+      "attendance_standard_hours",
+      // Extended Employee & Payroll Global Defaults
+      "salary_default_type",
+      "salary_working_days",
+      "overtime_divisor",
+      "late_deduction_divisor",
+      "leave_deduction_days",
+      "attendance_weekly_holidays",
+      "late_deduction_enabled",
+      "late_deduction_mode",
+      "late_rate_per_minute",
+      "late_rate_per_hour",
+      "repeated_late_count",
+      "repeated_late_penalty_days",
+      "overtime_enabled",
+      "overtime_normal_multiplier",
+      "overtime_holiday_multiplier",
+      "overtime_normal_rate_override",
+      "overtime_holiday_rate_override",
+      "overtime_require_approval",
+      "leave_casual_annual_quota",
+      "leave_sick_annual_quota",
+      "leave_annual_quota",
+      "leave_paid_deducts_salary",
+      "leave_unpaid_deducts_daily",
+      "half_day_deduction_factor",
+      "half_day_hours_threshold",
+      "bonus_default_enabled",
+      "bonus_default_amount",
+      "bonus_default_label",
+      "advance_salary_enabled",
+      "advance_max_percent",
+      "advance_auto_deduct",
+      "other_deduction_default_label",
+      "other_deduction_default_amount",
+      "salary_require_approval"
     ]);
     const officeStartVal = parsed.data.attendance_office_start;
     const officeEndVal = parsed.data.attendance_office_end;
@@ -11161,26 +16861,48 @@ function createApiRouter() {
       res.status(400).json({ error: "Office End Time must be a valid time." });
       return;
     }
-    if (parsed.data.attendance_break_minutes !== void 0) {
-      const n = Number(parsed.data.attendance_break_minutes);
-      if (!Number.isFinite(n) || n < 0 || n > 480) {
-        res.status(400).json({ error: "Break Duration must be between 0 and 480 minutes." });
-        return;
+    const numericRanges = [
+      ["attendance_break_minutes", 0, 480, "Break Duration"],
+      ["attendance_grace_minutes", 0, 240, "Grace Period"],
+      ["attendance_standard_hours", 1, 24, "Standard Working Hours"],
+      ["salary_working_days", 1, 31, "Salary Divisor (Monthly Working Days)"],
+      ["overtime_divisor", 0, 24, "Overtime Divisor"],
+      ["late_deduction_divisor", 0.5, 24, "Late Deduction Divisor"],
+      ["leave_deduction_days", 0, 5, "Leave Deduction Days"],
+      ["late_rate_per_minute", 0, 1e5, "Late Rate per Minute"],
+      ["late_rate_per_hour", 0, 5e5, "Late Rate per Hour"],
+      ["repeated_late_count", 1, 31, "Repeated Late Threshold"],
+      ["repeated_late_penalty_days", 0, 10, "Repeated Late Penalty Days"],
+      ["overtime_normal_multiplier", 0, 10, "Normal Overtime Multiplier"],
+      ["overtime_holiday_multiplier", 0, 10, "Holiday Overtime Multiplier"],
+      ["overtime_normal_rate_override", 0, 5e5, "Normal OT Rate Override"],
+      ["overtime_holiday_rate_override", 0, 5e5, "Holiday OT Rate Override"],
+      ["leave_casual_annual_quota", 0, 365, "Casual Leave Quota"],
+      ["leave_sick_annual_quota", 0, 365, "Sick Leave Quota"],
+      ["leave_annual_quota", 0, 365, "Annual Leave Quota"],
+      ["half_day_deduction_factor", 0, 1, "Half-Day Deduction Factor"],
+      ["half_day_hours_threshold", 0.1, 1, "Half-Day Hours Threshold"],
+      ["bonus_default_amount", 0, 1e7, "Default Bonus Amount"],
+      ["advance_max_percent", 0, 100, "Max Advance Salary %"],
+      ["other_deduction_default_amount", 0, 1e7, "Default Other Deduction"]
+    ];
+    for (const [key, min, max, label] of numericRanges) {
+      const raw = parsed.data[key];
+      if (raw !== void 0 && raw !== "") {
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n < min || n > max) {
+          res.status(400).json({ error: `${label} must be between ${min} and ${max}.` });
+          return;
+        }
       }
     }
-    if (parsed.data.attendance_grace_minutes !== void 0) {
-      const n = Number(parsed.data.attendance_grace_minutes);
-      if (!Number.isFinite(n) || n < 0 || n > 240) {
-        res.status(400).json({ error: "Grace Period must be between 0 and 240 minutes." });
-        return;
-      }
+    if (parsed.data.salary_default_type !== void 0 && !["Monthly", "Daily", "Hourly", "Contract"].includes(parsed.data.salary_default_type)) {
+      res.status(400).json({ error: "Default Salary Type must be Monthly, Daily, Hourly, or Contract." });
+      return;
     }
-    if (parsed.data.attendance_standard_hours !== void 0) {
-      const n = Number(parsed.data.attendance_standard_hours);
-      if (!Number.isFinite(n) || n < 1 || n > 24) {
-        res.status(400).json({ error: "Standard Working Hours must be between 1 and 24." });
-        return;
-      }
+    if (parsed.data.late_deduction_mode !== void 0 && !["per_minute", "per_hour", "repeated_late", "none"].includes(parsed.data.late_deduction_mode)) {
+      res.status(400).json({ error: "Late Deduction Mode must be per_minute, per_hour, repeated_late, or none." });
+      return;
     }
     withTransaction((tx) => {
       const stmt = tx.prepare(
@@ -11195,7 +16917,7 @@ function createApiRouter() {
       }
     });
     if (req.authUser) writeAuditLog(req.authUser, "UPDATE", "Settings", "company_settings", "Updated company & attendance configuration.");
-    res.json({ settings: getSettingsMap2() });
+    res.json({ settings: getSettingsMap3() });
   });
   router.get("/master-data/:key", (req, res) => {
     const key = String(req.params.key || "");
@@ -11253,6 +16975,29 @@ function createApiRouter() {
       case "finishing_options":
         items = db.prepare(`SELECT * FROM finishing_options ORDER BY name ASC`).all();
         break;
+      case "supplier_categories":
+        items = db.prepare(
+          `SELECT sc.*,
+                    (
+                      (SELECT COUNT(*) FROM suppliers s WHERE lower(trim(s.category)) = lower(trim(sc.name))) +
+                      (SELECT COUNT(*) FROM supplier_catalog_products p WHERE p.category_id = sc.id)
+                    ) AS usage_count
+             FROM supplier_categories sc
+             ORDER BY lower(sc.name) ASC`
+        ).all();
+        break;
+      case "supplier_products":
+        items = db.prepare(
+          `SELECT p.*, sc.name AS category_name,
+                    (
+                      (SELECT COUNT(*) FROM supplier_catalog_links l WHERE l.catalog_product_id = p.id) +
+                      (SELECT COUNT(*) FROM purchase_items pi WHERE pi.supplier_catalog_id = p.id)
+                    ) AS usage_count
+             FROM supplier_catalog_products p
+             LEFT JOIN supplier_categories sc ON sc.id = p.category_id
+             ORDER BY p.id DESC`
+        ).all();
+        break;
       case "units":
         items = db.prepare(
           `SELECT u.*,
@@ -11261,6 +17006,7 @@ function createApiRouter() {
                       (SELECT COUNT(*) FROM job_order_items joi WHERE lower(trim(joi.unit)) = lower(trim(u.name))) +
                       (SELECT COUNT(*) FROM purchase_items pi WHERE lower(trim(pi.unit)) = lower(trim(u.name))) +
                       (SELECT COUNT(*) FROM products pr WHERE lower(trim(pr.unit)) = lower(trim(u.name))) +
+                      (SELECT COUNT(*) FROM supplier_catalog_products sp WHERE lower(trim(sp.unit)) = lower(trim(u.name))) +
                       (SELECT COUNT(*) FROM invoice_items ii WHERE lower(trim(ii.unit)) = lower(trim(u.name)))
                     ) AS usage_count
              FROM units u
@@ -11313,6 +17059,14 @@ function createApiRouter() {
         case "finishing_options":
           info = db.prepare(`INSERT INTO finishing_options (name, base_rate, description, is_active) VALUES (?, ?, ?, ?)`).run(d.name, d.base_rate ?? 0, d.description || "", d.is_active ?? 1);
           break;
+        case "supplier_categories":
+          info = db.prepare(`INSERT INTO supplier_categories (name, description, is_active) VALUES (?, ?, ?)`).run(d.name.trim(), d.description || "", d.is_active ?? 1);
+          break;
+        case "supplier_products": {
+          const nextCode = d.code?.trim() ? d.code.trim() : nextSupplierProductCode();
+          info = db.prepare(`INSERT INTO supplier_catalog_products (code, name, category_id, unit, base_rate, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(nextCode, d.name.trim(), d.category_id ?? null, d.unit?.trim() || "Pcs", d.base_rate ?? 0, d.description || "", d.is_active ?? 1);
+          break;
+        }
         case "units":
           if (d.name.trim().length > 30) {
             res.status(400).json({ error: "Unit name must be 30 characters or fewer." });
@@ -11334,7 +17088,7 @@ function createApiRouter() {
   });
   router.put("/master-data/:key/:id", requirePermission("settings.manage"), (req, res) => {
     const key = String(req.params.key || "");
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!MASTER_KEYS.has(key) || !id) {
       res.status(400).json({ error: "Invalid master data update request" });
       return;
@@ -11352,6 +17106,8 @@ function createApiRouter() {
           machines: "SELECT * FROM machines WHERE id = ?",
           product_categories: "SELECT * FROM product_categories WHERE id = ?",
           products: "SELECT * FROM products WHERE id = ?",
+          supplier_categories: "SELECT * FROM supplier_categories WHERE id = ?",
+          supplier_products: "SELECT * FROM supplier_catalog_products WHERE id = ?",
           paper_types: "SELECT * FROM paper_types WHERE id = ?",
           gsm_options: "SELECT * FROM gsm_options WHERE id = ?",
           paper_sizes: "SELECT * FROM paper_sizes WHERE id = ?",
@@ -11515,6 +17271,33 @@ function createApiRouter() {
               tx.prepare(`UPDATE job_order_items SET finishing = ? WHERE lower(trim(finishing)) = lower(trim(?))`).run(newName, oldName);
             }
             break;
+          case "supplier_categories":
+            tx.prepare(`UPDATE supplier_categories SET name = ?, description = ?, is_active = ? WHERE id = ?`).run(
+              newName,
+              d.description !== void 0 ? d.description : String(existing.description ?? ""),
+              isActive,
+              id
+            );
+            if (nameChanged) {
+              tx.prepare(`UPDATE suppliers SET category = ? WHERE lower(trim(category)) = lower(trim(?))`).run(newName, oldName);
+            }
+            break;
+          case "supplier_products": {
+            const nextCode = d.code !== void 0 && d.code.trim() !== "" ? d.code.trim() : String(existing.code ?? "");
+            const nextCatId = d.category_id !== void 0 ? d.category_id : existing.category_id ?? null;
+            const nextUnit = d.unit !== void 0 && d.unit.trim() !== "" ? d.unit.trim() : String(existing.unit ?? "Pcs");
+            const nextRate = d.base_rate !== void 0 ? d.base_rate : Number(existing.base_rate ?? 0);
+            const nextDesc = d.description !== void 0 ? d.description : String(existing.description ?? "");
+            tx.prepare(
+              `UPDATE supplier_catalog_products
+               SET code = ?, name = ?, category_id = ?, unit = ?, base_rate = ?, description = ?, is_active = ?, updated_at = datetime('now')
+               WHERE id = ?`
+            ).run(nextCode, newName, nextCatId, nextUnit, nextRate, nextDesc, isActive, id);
+            if (nameChanged) {
+              tx.prepare(`UPDATE purchase_items SET item_name = ? WHERE supplier_catalog_id = ?`).run(newName, id);
+            }
+            break;
+          }
           case "units":
             if (newName.length > 30) {
               return { status: 400, error: "Unit name must be 30 characters or fewer." };
@@ -11530,6 +17313,7 @@ function createApiRouter() {
               tx.prepare(`UPDATE job_order_items SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
               tx.prepare(`UPDATE purchase_items SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
               tx.prepare(`UPDATE products SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
+              tx.prepare(`UPDATE supplier_catalog_products SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
               tx.prepare(`UPDATE invoice_items SET unit = ? WHERE lower(trim(unit)) = lower(trim(?))`).run(newName, oldName);
             }
             break;
@@ -11552,7 +17336,7 @@ function createApiRouter() {
     }
   });
   router.get("/products/:id", (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid product ID." });
       return;
@@ -11583,7 +17367,7 @@ function createApiRouter() {
     "/products/:id/invoice-usage",
     requireAnyPermission(["invoices.manage", "settings.manage"]),
     (req, res) => {
-      const id = parseId(req.params.id);
+      const id = parseId4(req.params.id);
       if (!id) {
         res.status(400).json({ error: "Invalid product ID." });
         return;
@@ -11611,7 +17395,7 @@ function createApiRouter() {
     "/products/:id/propagate",
     requireAnyPermission(["invoices.manage", "settings.manage"]),
     (req, res) => {
-      const id = parseId(req.params.id);
+      const id = parseId4(req.params.id);
       if (!id) {
         res.status(400).json({ error: "Invalid product ID." });
         return;
@@ -11755,7 +17539,7 @@ function createApiRouter() {
   );
   router.delete("/master-data/:key/:id", requirePermission("settings.manage"), (req, res) => {
     const key = String(req.params.key || "");
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!MASTER_KEYS.has(key) || !id) {
       res.status(400).json({ error: "Invalid master data delete request" });
       return;
@@ -11767,6 +17551,8 @@ function createApiRouter() {
           machines: "SELECT * FROM machines WHERE id = ?",
           product_categories: "SELECT * FROM product_categories WHERE id = ?",
           products: "SELECT * FROM products WHERE id = ?",
+          supplier_categories: "SELECT * FROM supplier_categories WHERE id = ?",
+          supplier_products: "SELECT * FROM supplier_catalog_products WHERE id = ?",
           paper_types: "SELECT * FROM paper_types WHERE id = ?",
           gsm_options: "SELECT * FROM gsm_options WHERE id = ?",
           paper_sizes: "SELECT * FROM paper_sizes WHERE id = ?",
@@ -11863,16 +17649,32 @@ function createApiRouter() {
             if (linkedItems > 0) reasons.push(`${linkedItems} job order item(s)`);
             break;
           }
+          case "supplier_categories": {
+            const linkedSuppliers = Number(tx.prepare(`SELECT COUNT(*) AS c FROM suppliers WHERE lower(trim(category)) = lower(trim(?))`).get(name)?.c ?? 0);
+            const linkedSupProducts = Number(tx.prepare(`SELECT COUNT(*) AS c FROM supplier_catalog_products WHERE category_id = ?`).get(id)?.c ?? 0);
+            if (linkedSuppliers > 0) reasons.push(`${linkedSuppliers} supplier(s)`);
+            if (linkedSupProducts > 0) reasons.push(`${linkedSupProducts} supplier product(s)`);
+            break;
+          }
+          case "supplier_products": {
+            const linkedSuppliers = Number(tx.prepare(`SELECT COUNT(*) AS c FROM supplier_catalog_links WHERE catalog_product_id = ?`).get(id)?.c ?? 0);
+            const linkedPurchases = Number(tx.prepare(`SELECT COUNT(*) AS c FROM purchase_items WHERE supplier_catalog_id = ?`).get(id)?.c ?? 0);
+            if (linkedSuppliers > 0) reasons.push(`${linkedSuppliers} supplier assignment(s)`);
+            if (linkedPurchases > 0) reasons.push(`${linkedPurchases} purchase item(s)`);
+            break;
+          }
           case "units": {
             const linkedPurchases = Number(tx.prepare(`SELECT COUNT(*) AS c FROM purchase_items WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedOrders = Number(tx.prepare(`SELECT COUNT(*) AS c FROM job_orders WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedOrderItems = Number(tx.prepare(`SELECT COUNT(*) AS c FROM job_order_items WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedProducts = Number(tx.prepare(`SELECT COUNT(*) AS c FROM products WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
+            const linkedSupProducts = Number(tx.prepare(`SELECT COUNT(*) AS c FROM supplier_catalog_products WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             const linkedInvItems = Number(tx.prepare(`SELECT COUNT(*) AS c FROM invoice_items WHERE lower(trim(unit)) = lower(trim(?))`).get(name)?.c ?? 0);
             if (linkedPurchases > 0) reasons.push(`${linkedPurchases} purchase item(s)`);
             if (linkedOrders > 0) reasons.push(`${linkedOrders} job order(s)`);
             if (linkedOrderItems > 0) reasons.push(`${linkedOrderItems} job order item(s)`);
             if (linkedProducts > 0) reasons.push(`${linkedProducts} product(s)`);
+            if (linkedSupProducts > 0) reasons.push(`${linkedSupProducts} supplier product(s)`);
             if (linkedInvItems > 0) reasons.push(`${linkedInvItems} invoice item(s)`);
             break;
           }
@@ -11888,6 +17690,8 @@ function createApiRouter() {
           machines: "DELETE FROM machines WHERE id = ?",
           product_categories: "DELETE FROM product_categories WHERE id = ?",
           products: "DELETE FROM products WHERE id = ?",
+          supplier_categories: "DELETE FROM supplier_categories WHERE id = ?",
+          supplier_products: "DELETE FROM supplier_catalog_products WHERE id = ?",
           paper_types: "DELETE FROM paper_types WHERE id = ?",
           gsm_options: "DELETE FROM gsm_options WHERE id = ?",
           paper_sizes: "DELETE FROM paper_sizes WHERE id = ?",
@@ -11971,7 +17775,7 @@ function createApiRouter() {
     }
   });
   router.put("/users/:id", requirePermission("users.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid user ID" });
       return;
@@ -12040,7 +17844,7 @@ function createApiRouter() {
     res.json({ user });
   });
   router.delete("/users/:id", requirePermission("users.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid user ID" });
       return;
@@ -12136,7 +17940,7 @@ function createApiRouter() {
     }
   });
   router.put("/roles/:id", requirePermission("users.manage"), (req, res) => {
-    const id = parseId(req.params.id);
+    const id = parseId4(req.params.id);
     if (!id) {
       res.status(400).json({ error: "Invalid role ID" });
       return;
@@ -12316,8 +18120,28 @@ function createApiRouter() {
     const totalSalaries = Number(
       db.prepare(`SELECT COALESCE(SUM(amount), 0) AS s FROM salary_payments WHERE payment_date BETWEEN ? AND ?`).get(df, dt)?.s ?? 0
     );
+    const totalLoanIssuedCashOut = Number(
+      db.prepare(
+        `SELECT COALESCE(SUM(CASE WHEN direction = 'Cash Out' THEN amount ELSE -amount END), 0) AS s
+         FROM cashbook_entries
+         WHERE reference_type LIKE 'employee_loan%' AND category = 'Employee Loan Issued' AND entry_date BETWEEN ? AND ?`
+      ).get(df, dt)?.s ?? 0
+    );
+    const totalLoanRepaidCashIn = Number(
+      db.prepare(
+        `SELECT COALESCE(SUM(CASE WHEN direction = 'Cash In' THEN amount ELSE -amount END), 0) AS s
+         FROM cashbook_entries
+         WHERE reference_type LIKE 'employee_loan%' AND category = 'Employee Loan Repayment' AND entry_date BETWEEN ? AND ?`
+      ).get(df, dt)?.s ?? 0
+    );
+    const totalLoanReceivable = Number(
+      db.prepare(`SELECT COALESCE(SUM(outstanding_balance), 0) AS s FROM employee_loans WHERE status = 'Active'`).get()?.s ?? 0
+    );
+    const totalLoanDeductions = Number(
+      db.prepare(`SELECT COALESCE(SUM(loan_deduction), 0) AS s FROM salary_payments WHERE payment_date BETWEEN ? AND ?`).get(df, dt)?.s ?? 0
+    );
     const netProfit = totalSales - totalPurchases - totalExpenses;
-    const netCashFlow = totalPayments - totalExpenses - supplierPaidInPeriod;
+    const netCashFlow = totalPayments + totalLoanRepaidCashIn - totalExpenses - supplierPaidInPeriod - totalLoanIssuedCashOut;
     const customerSales = db.prepare(`
       SELECT c.id, c.customer_code, c.name, c.company_name,
              COUNT(DISTINCT i.id) AS invoice_count,
@@ -12362,7 +18186,7 @@ function createApiRouter() {
     `).all(df, dt);
     const salaryBreakdown = db.prepare(`
       SELECT e.employee_code, e.full_name, e.designation, sp.month_label,
-             sp.base_salary, sp.bonus, sp.advance_amount, sp.deductions,
+             sp.base_salary, sp.bonus, sp.advance_amount, sp.loan_deduction, sp.deductions,
              sp.amount AS paid_amount, sp.remaining_salary, sp.payment_date, sp.status
       FROM salary_payments sp
       JOIN employees e ON e.id = sp.employee_id
@@ -12500,6 +18324,10 @@ function createApiRouter() {
         total_purchases: totalPurchases,
         supplier_paid_in_period: supplierPaidInPeriod,
         total_salaries: totalSalaries,
+        total_loan_issued_cash_out: Math.round(totalLoanIssuedCashOut * 100) / 100,
+        total_loan_repaid_cash_in: Math.round(totalLoanRepaidCashIn * 100) / 100,
+        total_loan_receivable: Math.round(totalLoanReceivable * 100) / 100,
+        total_loan_deductions: Math.round(totalLoanDeductions * 100) / 100,
         net_profit: netProfit,
         net_cash_flow: netCashFlow
       },
@@ -12534,7 +18362,7 @@ function createApiRouter() {
   });
   router.get("/backups", requirePermission("backups.manage"), (_req, res) => {
     const backups = getDb().prepare(`SELECT * FROM backups ORDER BY id DESC`).all();
-    const settings = getSettingsMap2();
+    const settings = getSettingsMap3();
     res.json({
       backups,
       db_size_bytes: getDbFileSize(),
@@ -12576,13 +18404,13 @@ function createApiRouter() {
     }
   });
   router.post("/backups/:filename/verify", requirePermission("backups.manage"), (req, res) => {
-    const filename = path2.basename(String(req.params.filename || ""));
+    const filename = path3.basename(String(req.params.filename || ""));
     if (!/^usprintings-backup-[A-Za-z0-9_.-]+\.sqlite$/.test(filename)) {
       res.status(400).json({ error: "Invalid backup filename" });
       return;
     }
-    const targetPath = path2.resolve(BACKUP_DIR, filename);
-    if (!targetPath.startsWith(BACKUP_DIR + path2.sep) || !fs2.existsSync(targetPath)) {
+    const targetPath = path3.resolve(BACKUP_DIR, filename);
+    if (!targetPath.startsWith(BACKUP_DIR + path3.sep) || !fs2.existsSync(targetPath)) {
       res.status(404).json({ error: "Backup file not found" });
       return;
     }
@@ -12594,13 +18422,13 @@ function createApiRouter() {
     }
   });
   router.post("/backups/restore", requirePermission("backups.manage"), (req, res) => {
-    const filename = path2.basename(String(req.body?.filename || ""));
+    const filename = path3.basename(String(req.body?.filename || ""));
     if (!/^usprintings-backup-[A-Za-z0-9_.-]+\.sqlite$/.test(filename)) {
       res.status(400).json({ error: "Invalid backup filename" });
       return;
     }
-    const targetPath = path2.resolve(BACKUP_DIR, filename);
-    if (!targetPath.startsWith(BACKUP_DIR + path2.sep) || !fs2.existsSync(targetPath)) {
+    const targetPath = path3.resolve(BACKUP_DIR, filename);
+    if (!targetPath.startsWith(BACKUP_DIR + path3.sep) || !fs2.existsSync(targetPath)) {
       res.status(404).json({ error: "Backup file not found" });
       return;
     }
@@ -12625,8 +18453,8 @@ function createApiRouter() {
     }
     const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
     const filename = `usprintings-backup-uploaded-${stamp}.sqlite`;
-    const targetPath = path2.resolve(BACKUP_DIR, filename);
-    if (!targetPath.startsWith(BACKUP_DIR + path2.sep)) {
+    const targetPath = path3.resolve(BACKUP_DIR, filename);
+    if (!targetPath.startsWith(BACKUP_DIR + path3.sep)) {
       res.status(400).json({ error: "Invalid backup destination path." });
       return;
     }
@@ -12667,13 +18495,13 @@ function createApiRouter() {
     }
   });
   router.get("/backups/:filename/download", requirePermission("backups.manage"), (req, res) => {
-    const filename = path2.basename(String(req.params.filename || ""));
+    const filename = path3.basename(String(req.params.filename || ""));
     if (!/^usprintings-backup-[A-Za-z0-9_.-]+\.sqlite$/.test(filename)) {
       res.status(400).json({ error: "Invalid backup filename" });
       return;
     }
-    const targetPath = path2.resolve(BACKUP_DIR, filename);
-    if (!targetPath.startsWith(BACKUP_DIR + path2.sep) || !fs2.existsSync(targetPath)) {
+    const targetPath = path3.resolve(BACKUP_DIR, filename);
+    if (!targetPath.startsWith(BACKUP_DIR + path3.sep) || !fs2.existsSync(targetPath)) {
       res.status(404).json({ error: "Backup file not found" });
       return;
     }
@@ -12703,6 +18531,9 @@ function createApiRouter() {
     }
   });
   registerBulkRoutes(router);
+  registerHrPayrollRoutes(router);
+  registerEmployeeLoanRoutes(router);
+  registerEmployeeProfileRoutes(router);
   return router;
 }
 
@@ -12710,7 +18541,7 @@ function createApiRouter() {
 dotenv.config();
 var PORT = Number(process.env.PORT || 3e3);
 var HOST = process.env.HOST || "0.0.0.0";
-var isProduction = process.env.NODE_ENV === "production";
+var isProduction = process.env.NODE_ENV === "production" || process.env.ELECTRON_DESKTOP === "1";
 getDb();
 seedInitialData();
 syncEnvAdminAccount();
@@ -12777,12 +18608,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = process.env.STATIC_DIR ? path3.resolve(process.env.STATIC_DIR) : path3.resolve(process.cwd(), "dist");
-    if (fs3.existsSync(distDir)) {
+    const envStaticDir = process.env.STATIC_DIR?.trim();
+    const candidateDist = envStaticDir ? path4.resolve(envStaticDir) : "";
+    const distDir = candidateDist && fs3.existsSync(path4.join(candidateDist, "index.html")) ? candidateDist : path4.resolve(process.cwd(), "dist");
+    if (envStaticDir && distDir !== candidateDist) {
+      console.warn(`[server] Ignoring missing/incomplete STATIC_DIR="${envStaticDir}". Using ${distDir}.`);
+    }
+    if (fs3.existsSync(path4.join(distDir, "index.html"))) {
       app.use(express.static(distDir));
       app.get("*", (_req, res) => {
-        res.sendFile(path3.join(distDir, "index.html"));
+        res.sendFile(path4.join(distDir, "index.html"));
       });
+    } else {
+      console.error(`[server] Missing production frontend build (index.html) at: ${distDir}`);
     }
   }
   let shuttingDown = false;
@@ -12796,6 +18634,17 @@ async function startServer() {
     backupTimer.unref();
     initialBackupTimer = setTimeout(checkScheduledAutoBackup, 2e4);
     initialBackupTimer.unref();
+  });
+  server.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`[server] Port ${PORT} is already in use on ${HOST}. Close the conflicting process or set a different PORT.`);
+    } else if (err.code === "EACCES") {
+      console.error(`[server] Permission denied while binding to ${HOST}:${PORT}.`);
+    } else {
+      console.error("[server] HTTP server failed to start:", err);
+    }
+    closeDb();
+    process.exit(1);
   });
   const gracefulShutdown = (reason) => {
     if (shuttingDown) return;

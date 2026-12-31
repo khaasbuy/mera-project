@@ -301,6 +301,27 @@ export const employeeSchema = z.object({
     (v) => (v === '' || v === null || v === undefined || Number(v) === 0 ? null : v),
     z.coerce.number().int().positive().nullable()
   ).optional(),
+  custom_policy_enabled: z.coerce.number().int().min(0).max(1).optional(),
+  working_days_per_month: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(1).max(31).nullable()
+  ).optional(),
+  overtime_divisor: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().finite().min(0).max(24).nullable()
+  ).optional(),
+  late_deduction_divisor: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().finite().min(0).max(24).nullable()
+  ).optional(),
+  paid_leave_deducts_salary: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(1).nullable()
+  ).optional(),
+  unpaid_leave_deducts_daily: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(1).nullable()
+  ).optional(),
   edit_reason: z.string().trim().max(300).optional().default(''),
 });
 
@@ -376,6 +397,10 @@ export const employeePolicySettingsSchema = z.object({
   custom_policy_enabled: z.coerce.number().int().min(0).max(1).optional().default(0),
   weekly_holidays: z.string().trim().max(100).nullable().optional().default(null),
   working_days_per_month: optNullableNum(1, 31, true),
+  overtime_divisor: optNullableNum(0, 24, false),
+  late_deduction_divisor: optNullableNum(0, 24, false),
+  paid_leave_deducts_salary: optNullableNum(0, 1, true),
+  unpaid_leave_deducts_daily: optNullableNum(0, 1, true),
   late_deduction_mode: z.enum(['per_minute', 'per_hour', 'repeated_late', 'none']).nullable().optional().default(null),
   late_rate_per_minute: optNullableNum(0, 100_000, false),
   late_rate_per_hour: optNullableNum(0, 1_000_000, false),
@@ -672,6 +697,8 @@ export const salaryPaymentSchema = z.object({
   month_key: z.string().trim().regex(/^\d{4}-\d{2}$/).or(z.literal('')).optional().default(''),
   salary_type: z.enum(['Monthly', 'Daily', 'Hourly', 'Contract']).optional(),
   working_days: z.coerce.number().int().min(1).max(31).optional(),
+  overtime_divisor: z.coerce.number().finite().min(0).max(24).optional(),
+  late_deduction_divisor: z.coerce.number().finite().min(0).max(24).optional(),
   base_salary: z.coerce.number().finite().min(0),
   present_days: z.coerce.number().finite().min(0).max(31).optional(),
   absent_days: z.coerce.number().finite().min(0).max(31).optional(),
@@ -700,6 +727,9 @@ export const salaryPaymentSchema = z.object({
   other_allowances: z.coerce.number().finite().min(0).max(10_000_000).optional().default(0),
   other_deductions: z.coerce.number().finite().min(0).max(10_000_000).optional().default(0),
   advance_amount: z.coerce.number().finite().min(0).default(0),
+  loan_id: z.coerce.number().int().positive().nullable().optional(),
+  loan_deduction: z.coerce.number().finite().min(0).max(10_000_000).optional().default(0),
+  loan_deduction_manual: z.boolean().optional(),
   deductions: z.coerce.number().finite().min(0).default(0),
   bonus: z.coerce.number().finite().min(0).default(0),
   manual_adjustment: z.coerce.number().finite().min(-10_000_000).max(10_000_000).optional().default(0),
@@ -710,6 +740,34 @@ export const salaryPaymentSchema = z.object({
   payment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   payment_method: z.string().trim().max(60).default('Bank Transfer'),
   notes: z.string().trim().max(400).default(''),
+});
+
+export const employeeLoanCreateSchema = z.object({
+  loan_amount: z.coerce.number().finite().positive('Loan amount must be greater than zero').max(50_000_000),
+  monthly_installment: z.coerce.number().finite().positive('Monthly installment must be greater than zero').max(50_000_000),
+  issue_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format'),
+  payment_method: z.string().trim().min(1).max(60).default('Cash'),
+  reason: z.string().trim().max(250).default(''),
+  notes: z.string().trim().max(500).default(''),
+});
+
+export const employeeLoanRepaymentSchema = z.object({
+  amount: z.coerce.number().finite().positive('Repayment amount must be greater than zero').max(50_000_000),
+  repayment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format'),
+  payment_method: z.string().trim().min(1).max(60).default('Cash'),
+  description: z.string().trim().max(250).default('Manual cash repayment'),
+  notes: z.string().trim().max(500).default(''),
+});
+
+export const employeeLoanAdjustSchema = z.object({
+  monthly_installment: z.coerce.number().finite().positive('Monthly installment must be greater than zero').max(50_000_000),
+  effective_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format').optional(),
+  reason: z.string().trim().min(2, 'Please provide a brief reason').max(250),
+  notes: z.string().trim().max(500).default(''),
+});
+
+export const employeeLoanReverseSchema = z.object({
+  reason: z.string().trim().min(3, 'Please provide a reversal reason').max(300),
 });
 
 export const createUserSchema = z.object({

@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  computePolicySalary,
+  extractGlobalPayrollSettings,
+  resolveEmployeePolicy,
+} from '../src/lib/payrollPolicy';
 
 export type SQLiteDatabase = DatabaseSync;
 
@@ -1041,6 +1046,258 @@ function migrateSchema(db: SQLiteDatabase): void {
   addColumnIfMissing(db, 'employees', 'default_bonus', `REAL`);
   addColumnIfMissing(db, 'employees', 'default_other_deduction', `REAL`);
   addColumnIfMissing(db, 'employees', 'linked_user_id', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'overtime_divisor', `REAL`);
+  addColumnIfMissing(db, 'employees', 'late_deduction_divisor', `REAL`);
+  addColumnIfMissing(db, 'employees', 'paid_leave_deducts_salary', `INTEGER`);
+  addColumnIfMissing(db, 'employees', 'unpaid_leave_deducts_daily', `INTEGER`);
+
+  // One-time migration to separate salary/OT/late divisor defaults (30 / 6 / 8)
+  // Does NOT overwrite any individual employee policy overrides or finalized salary records.
+  const divisorMig = db
+    .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'payroll_divisor_migration_v1'`)
+    .get() as { setting_value?: string } | undefined;
+  if (!divisorMig) {
+    const insSetting = db.prepare(
+      `INSERT OR IGNORE INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))`
+    );
+    const updSetting = db.prepare(
+      `INSERT INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+    );
+    insSetting.run('overtime_divisor', '6');
+    insSetting.run('late_deduction_divisor', '8');
+    const curWd = db
+      .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'salary_working_days'`)
+      .get() as { setting_value?: string } | undefined;
+    if (!curWd || curWd.setting_value === '26') {
+      updSetting.run('salary_working_days', '30');
+    }
+    const curMode = db
+      .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'late_deduction_mode'`)
+      .get() as { setting_value?: string } | undefined;
+    if (!curMode || curMode.setting_value === 'per_minute') {
+      updSetting.run('late_deduction_mode', 'per_hour');
+    }
+    const curOtMult = db
+      .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'overtime_normal_multiplier'`)
+      .get() as { setting_value?: string } | undefined;
+    if (!curOtMult || curOtMult.setting_value === '2') {
+      updSetting.run('overtime_normal_multiplier', '1');
+    }
+    const curHolMult = db
+      .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'overtime_holiday_multiplier'`)
+      .get() as { setting_value?: string } | undefined;
+    if (!curHolMult || curHolMult.setting_value === '2') {
+      updSetting.run('overtime_holiday_multiplier', '1');
+    }
+    updSetting.run('payroll_divisor_migration_v1', '1');
+  }
+
+  // One-time v2 migration: unify default overtime_divisor to 8 (matching late_deduction_divisor = 8)
+  // e.g. Rs. 52,000 ÷ 30 = 1,733.33/day -> 1,733.33 ÷ 8 = 216.67/hr for both OT & Late.
+  // Does NOT overwrite individual employee overrides or finalized salary records.
+  const divisorMigV2 = db
+    .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'payroll_divisor_migration_v2'`)
+    .get() as { setting_value?: string } | undefined;
+  if (!divisorMigV2) {
+    const updSetting = db.prepare(
+      `INSERT INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+    );
+    const curOtDiv = db
+      .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'overtime_divisor'`)
+      .get() as { setting_value?: string } | undefined;
+    if (!curOtDiv || curOtDiv.setting_value === '6' || curOtDiv.setting_value === '') {
+      updSetting.run('overtime_divisor', '8');
+    }
+    updSetting.run('payroll_divisor_migration_v2', '1');
+  }
+
+  // One-time v3 migration: set exact shop-approved default calculation rules:
+  //   Monthly Salary Divisor = 30  (52,000 / 30 = 1,733.33)
+  //   Overtime Divisor       = 6   (1,733.33 / 6 = 288.89/hr; 14h = 4,044.46)
+  //   Late Deduction Divisor = 8   (1,733.33 / 8 = 216.67/hr)
+  //   Leave Deduction Days   = 1   (1 full unpaid leave / absent = 1,733.33)
+  // Also replaces legacy hardcoded PKR 500 OT rates and recalculates unlocked Draft payroll rows.
+  // NEVER touches finalized/locked (is_locked = 1) payroll records or custom employee overrides.
+  const divisorMigV3 = db
+    .prepare(`SELECT setting_value FROM company_settings WHERE setting_key = 'payroll_divisor_migration_v3'`)
+    .get() as { setting_value?: string } | undefined;
+  if (!divisorMigV3) {
+    const updSetting = db.prepare(
+      `INSERT INTO company_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+    );
+    updSetting.run('salary_working_days', '30');
+    updSetting.run('overtime_divisor', '6');
+    updSetting.run('late_deduction_divisor', '8');
+    updSetting.run('leave_deduction_days', '1');
+    updSetting.run('late_deduction_mode', 'per_hour');
+
+    const round2Local = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+    const allSettingsRows = db
+      .prepare(`SELECT setting_key, setting_value FROM company_settings`)
+      .all() as Array<{ setting_key: string; setting_value: string }>;
+    const sMap: Record<string, string> = {};
+    for (const r of allSettingsRows) sMap[r.setting_key] = r.setting_value;
+    const globals = extractGlobalPayrollSettings(sMap);
+
+    const hasOtTable = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'overtime_records'`).get()
+    );
+    if (hasOtTable) {
+    // 1. Replace hardcoded PKR 500 OT rows (or Attendance-synced rows) in unlocked months with formula rate
+    const otRows = db
+      .prepare(
+        `SELECT o.id, o.employee_id, o.ot_date, o.day_type, o.ot_hours, o.ot_rate, o.source
+         FROM overtime_records o`
+      )
+      .all() as Array<{
+      id: number;
+      employee_id: number;
+      ot_date: string;
+      day_type: string;
+      ot_hours: number;
+      ot_rate: number;
+      source: string;
+    }>;
+    const updOt = db.prepare(
+      `UPDATE overtime_records SET ot_rate = ?, ot_amount = ?, updated_at = datetime('now') WHERE id = ?`
+    );
+    for (const ot of otRows) {
+      const mKey = String(ot.ot_date || '').slice(0, 7);
+      const locked = db
+        .prepare(`SELECT id FROM salary_payments WHERE employee_id = ? AND month_key = ? AND COALESCE(is_locked, 0) = 1 LIMIT 1`)
+        .get(ot.employee_id, mKey);
+      if (locked) continue;
+      const isHardcoded500 = Math.abs(Number(ot.ot_rate || 0) - 500) < 0.01;
+      if (!isHardcoded500 && ot.source !== 'Attendance') continue;
+
+      const empRow = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(ot.employee_id) as Record<string, unknown> | undefined;
+      if (!empRow) continue;
+      const policy = resolveEmployeePolicy(empRow as unknown as Parameters<typeof resolveEmployeePolicy>[0], globals);
+      const previewRates = computePolicySalary({
+        salaryType: String(empRow.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract',
+        baseSalary: Number(empRow.monthly_salary || 0),
+        policy,
+        presentDays: 0,
+        absentDays: 0,
+        halfDays: 0,
+        paidLeaveDays: 0,
+        unpaidLeaveDays: 0,
+        holidayDays: 0,
+        lateDays: 0,
+        lateMinutes: 0,
+        normalOtHours: 0,
+        holidayOtHours: 0,
+        bonus: 0,
+        otherAllowances: 0,
+        advanceAmount: 0,
+        otherDeductions: 0,
+        manualAdjustment: 0,
+        paidAmount: 0,
+      }).rates;
+      const newRate = ot.day_type === 'Holiday' ? previewRates.holidayOtRate : previewRates.normalOtRate;
+      const newAmt = round2Local(Number(ot.ot_hours || 0) * newRate);
+      updOt.run(newRate, newAmt, ot.id);
+    }
+    }
+
+    // 2. Recalculate unlocked Draft salary_payments rows using shared computePolicySalary
+    const salCols = (
+      db.prepare(`PRAGMA table_info(salary_payments)`).all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (salCols.includes('is_locked') && salCols.includes('approval_status')) {
+    const draftSalaries = db
+      .prepare(
+        `SELECT * FROM salary_payments
+         WHERE COALESCE(is_locked, 0) = 0 AND COALESCE(approval_status, 'Draft') = 'Draft'`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const updSal = db.prepare(
+      `UPDATE salary_payments SET
+         working_days = ?,
+         late_deduction_rate = ?,
+         late_deduction = ?,
+         late_deduction_mode = ?,
+         ot_rate = ?,
+         ot_amount = ?,
+         normal_ot_rate = ?,
+         normal_ot_amount = ?,
+         holiday_ot_rate = ?,
+         holiday_ot_amount = ?,
+         leave_deduction = ?,
+         attendance_deduction = ?,
+         calculated_payable = ?,
+         net_salary = ?,
+         remaining_salary = ?,
+         status = ?,
+         policy_snapshot_json = ?,
+         updated_at = datetime('now')
+       WHERE id = ?`
+    );
+    for (const s of draftSalaries) {
+      const empId = Number(s.employee_id || 0);
+      const empRow = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(empId) as Record<string, unknown> | undefined;
+      if (!empRow) continue;
+      const policy = resolveEmployeePolicy(empRow as unknown as Parameters<typeof resolveEmployeePolicy>[0], globals);
+      const baseSalary = Number(s.base_salary || empRow.monthly_salary || 0);
+      const salaryType = String(s.salary_type || empRow.salary_type || 'Monthly') as 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
+      const normalOtHrs = Number(s.normal_ot_hours || 0) > 0 || Number(s.holiday_ot_hours || 0) > 0
+        ? Number(s.normal_ot_hours || 0)
+        : Number(s.ot_hours || 0);
+      const holidayOtHrs = Number(s.holiday_ot_hours || 0);
+      const calc = computePolicySalary({
+        salaryType,
+        baseSalary,
+        policy,
+        presentDays: Number(s.present_days || 0),
+        absentDays: Number(s.absent_days || 0),
+        halfDays: Number(s.half_days || 0),
+        paidLeaveDays: Number(s.paid_leave_days || 0),
+        unpaidLeaveDays: Number(s.unpaid_leave_days || 0),
+        holidayDays: Number(s.holiday_days || 0),
+        lateDays: Number(s.late_days || 0),
+        lateMinutes: Number(s.late_minutes || 0),
+        lateDeductionOverride: Number(s.late_deduction_manual || 0) === 1 ? Number(s.late_deduction || 0) : null,
+        normalOtHours: normalOtHrs,
+        holidayOtHours: holidayOtHrs,
+        otAmountOverride: Number(s.ot_manual || 0) === 1 ? Number(s.ot_amount || 0) : null,
+        leaveDeductionOverride: Number(s.leave_deduction_manual || 0) === 1 ? Number(s.leave_deduction || 0) : null,
+        bonus: Number(s.bonus || 0),
+        otherAllowances: Number(s.other_allowances || 0),
+        advanceAmount: Number(s.advance_amount || 0),
+        otherDeductions: Number(s.other_deductions || 0),
+        legacyDeductions: Number(s.deductions || 0),
+        manualAdjustment: Number(s.manual_adjustment || 0),
+        paidAmount: Number(s.amount || 0),
+      });
+      const attDedTotal = round2Local(calc.lateDeduction + calc.leaveDeduction + calc.absentHalfDeduction);
+      updSal.run(
+        policy.workingDays,
+        calc.lateDeductionRate,
+        calc.lateDeduction,
+        calc.lateDeductionMode,
+        calc.normalOtRate,
+        calc.totalOtAmount,
+        calc.normalOtRate,
+        calc.normalOtAmount,
+        calc.holidayOtRate,
+        calc.holidayOtAmount,
+        calc.leaveDeduction,
+        attDedTotal,
+        calc.earnedBase,
+        calc.netSalary,
+        calc.remainingSalary,
+        calc.status,
+        JSON.stringify(calc.policySnapshot),
+        Number(s.id)
+      );
+    }
+    }
+
+    updSetting.run('payroll_divisor_migration_v3', '1');
+  }
 
   // --- Employee Profile Management Columns & Secure Photo/Document Storage ---
   addColumnIfMissing(db, 'employees', 'father_name', `TEXT NOT NULL DEFAULT ''`);
@@ -1263,6 +1520,122 @@ function migrateSchema(db: SQLiteDatabase): void {
   for (const row of existingSupCats) {
     if (row.cat) ensureSupCat.run(row.cat, 'Imported from existing suppliers');
   }
+
+  // --- Employee Loan & Advance Management + Shop Cashbook + Accounting Journal ---
+  addColumnIfMissing(db, 'salary_payments', 'loan_id', `INTEGER`);
+  addColumnIfMissing(db, 'salary_payments', 'loan_deduction', `REAL NOT NULL DEFAULT 0`);
+  addColumnIfMissing(db, 'salary_payments', 'loan_deduction_manual', `INTEGER NOT NULL DEFAULT 0`);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cashbook_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entry_code TEXT NOT NULL UNIQUE,
+      entry_date TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('Cash In', 'Cash Out')),
+      category TEXT NOT NULL,
+      amount REAL NOT NULL CHECK(amount > 0),
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      reference_type TEXT NOT NULL DEFAULT '',
+      reference_id INTEGER,
+      employee_id INTEGER,
+      description TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS idx_cashbook_date ON cashbook_entries(entry_date);
+    CREATE INDEX IF NOT EXISTS idx_cashbook_emp ON cashbook_entries(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_cashbook_ref ON cashbook_entries(reference_type, reference_id);
+
+    CREATE TABLE IF NOT EXISTS accounting_journal_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      journal_ref TEXT NOT NULL UNIQUE,
+      entry_date TEXT NOT NULL,
+      source_type TEXT NOT NULL CHECK(source_type IN (
+        'EmployeeLoanIssued',
+        'EmployeeLoanCashRepayment',
+        'EmployeeLoanSalaryDeduction',
+        'EmployeeLoanReversal'
+      )),
+      source_id INTEGER NOT NULL,
+      employee_id INTEGER,
+      debit_account TEXT NOT NULL,
+      credit_account TEXT NOT NULL,
+      amount REAL NOT NULL CHECK(amount > 0),
+      description TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS idx_journal_date ON accounting_journal_entries(entry_date);
+    CREATE INDEX IF NOT EXISTS idx_journal_emp ON accounting_journal_entries(employee_id);
+
+    CREATE TABLE IF NOT EXISTS employee_loans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      loan_code TEXT NOT NULL UNIQUE,
+      employee_id INTEGER NOT NULL,
+      loan_amount REAL NOT NULL CHECK(loan_amount > 0),
+      monthly_installment REAL NOT NULL CHECK(monthly_installment > 0 AND monthly_installment <= loan_amount),
+      total_repaid REAL NOT NULL DEFAULT 0 CHECK(total_repaid >= 0),
+      outstanding_balance REAL NOT NULL CHECK(outstanding_balance >= 0),
+      issue_date TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Completed')),
+      cashbook_entry_id INTEGER,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT,
+      FOREIGN KEY (cashbook_entry_id) REFERENCES cashbook_entries(id) ON DELETE RESTRICT
+    );
+    -- Enforce at DB level: at most ONE active loan per employee at any time.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_loans_one_active
+      ON employee_loans(employee_id) WHERE status = 'Active';
+    CREATE INDEX IF NOT EXISTS idx_employee_loans_emp ON employee_loans(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_employee_loans_status ON employee_loans(status);
+
+    CREATE TABLE IF NOT EXISTS employee_loan_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tx_ref TEXT NOT NULL UNIQUE,
+      loan_id INTEGER NOT NULL,
+      employee_id INTEGER NOT NULL,
+      tx_date TEXT NOT NULL,
+      tx_type TEXT NOT NULL CHECK(tx_type IN (
+        'Loan Issued',
+        'Salary Deduction',
+        'Cash Repayment',
+        'Installment Adjustment'
+      )),
+      amount REAL NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      description TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      balance_after REAL NOT NULL CHECK(balance_after >= 0),
+      related_salary_id INTEGER,
+      related_cashbook_id INTEGER,
+      related_journal_id INTEGER,
+      reversal_of_tx_id INTEGER,
+      is_reversed INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (loan_id) REFERENCES employee_loans(id) ON DELETE RESTRICT,
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT,
+      FOREIGN KEY (related_salary_id) REFERENCES salary_payments(id) ON DELETE RESTRICT,
+      FOREIGN KEY (related_cashbook_id) REFERENCES cashbook_entries(id) ON DELETE RESTRICT,
+      FOREIGN KEY (related_journal_id) REFERENCES accounting_journal_entries(id) ON DELETE RESTRICT,
+      FOREIGN KEY (reversal_of_tx_id) REFERENCES employee_loan_transactions(id) ON DELETE RESTRICT
+    );
+    -- Enforce at DB level: no duplicate non-reversed Salary Deduction for the same loan + payroll.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_loan_tx_unique_salary
+      ON employee_loan_transactions(loan_id, related_salary_id)
+      WHERE tx_type = 'Salary Deduction' AND related_salary_id IS NOT NULL AND is_reversed = 0;
+    CREATE INDEX IF NOT EXISTS idx_loan_tx_loan ON employee_loan_transactions(loan_id);
+    CREATE INDEX IF NOT EXISTS idx_loan_tx_emp ON employee_loan_transactions(employee_id);
+    CREATE INDEX IF NOT EXISTS idx_loan_tx_date ON employee_loan_transactions(tx_date);
+  `);
 }
 
 export const DEFAULT_SUPPLIER_CATEGORIES: ReadonlyArray<readonly [string, string]> = [

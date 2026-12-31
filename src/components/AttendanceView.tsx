@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   Calendar,
   CalendarCheck2,
-  CalendarClock,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -13,16 +12,14 @@ import {
   Edit3,
   FileBarChart2,
   History,
+  LayoutGrid,
   LogIn,
   LogOut,
   Printer,
   Save,
   Search,
+  Table2,
   Trash2,
-  UserCheck,
-  UserMinus,
-  Users,
-  UserX,
 } from 'lucide-react';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Dialog } from './ui/Dialog';
@@ -135,6 +132,27 @@ export function AttendanceView({
   const [search, setSearch] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [dailyViewMode, setDailyViewMode] = useState<'sheet' | 'cards'>(() => {
+    try {
+      const saved = localStorage.getItem('usprintings_att_view_mode');
+      return saved === 'cards' ? 'cards' : 'sheet';
+    } catch {
+      return 'sheet';
+    }
+  });
+  const handleChangeDailyViewMode = (m: 'sheet' | 'cards') => {
+    setDailyViewMode(m);
+    try {
+      localStorage.setItem('usprintings_att_view_mode', m);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const jumpToEmployeeCalendar = (empId: number) => {
+    setSelectedMonth(toMonthKey(selectedDate));
+    setCalendarEmployeeId(String(empId));
+    setActiveTab('calendar');
+  };
 
   // Data
   const [dashboard, setDashboard] = useState<AttendanceDashboardSummary>({
@@ -845,82 +863,57 @@ export function AttendanceView({
         </div>
       </div>
 
-      {/* Attendance Dashboard KPIs */}
+      {/* Minimal Attendance KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
-        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 shadow-xs flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Total Employees</div>
-            <div className="text-[26px] font-bold font-mono tabular-nums text-[#172554] dark:text-white mt-0.5">
-              {dashboard.total_employees}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {dashboard.unmarked} unmarked · {dashboard.holiday} holiday
-            </div>
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-[12px] text-slate-500 dark:text-slate-400">Total Staff</div>
+          <div className="text-[24px] font-bold font-mono tabular-nums text-[#172554] dark:text-white mt-0.5">
+            {dashboard.total_employees}
           </div>
-          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1D4ED8] dark:text-[#3B82F6] flex items-center justify-center shrink-0">
-            <Users className="w-5 h-5" />
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {dashboard.unmarked} unmarked · {dashboard.holiday} holiday
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 shadow-xs flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Present Today</div>
-            <div className="text-[26px] font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
-              {dashboard.present}
-            </div>
-            <div className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 mt-0.5">
-              {dashboard.checked_in_now ? `${dashboard.checked_in_now} active now` : formatDisplayDate(dashboard.date, dateFormat)}
-              {Number(dashboard.late_count || 0) > 0 ? ` · ${dashboard.late_count} late` : ''}
-            </div>
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-[12px] text-slate-500 dark:text-slate-400">Present Today</div>
+          <div className="text-[24px] font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+            {dashboard.present}
           </div>
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <UserCheck className="w-5 h-5" />
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {dashboard.checked_in_now ? `${dashboard.checked_in_now} active` : formatDisplayDate(dashboard.date, dateFormat)}
+            {Number(dashboard.late_count || 0) > 0 ? ` · ${dashboard.late_count} late` : ''}
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 shadow-xs flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Absent Today</div>
-            <div className="text-[26px] font-bold font-mono tabular-nums text-rose-700 dark:text-rose-400 mt-0.5">
-              {dashboard.absent}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Payroll deduction applies</div>
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-[12px] text-slate-500 dark:text-slate-400">Absent Today</div>
+          <div className="text-[24px] font-bold font-mono tabular-nums text-rose-700 dark:text-rose-400 mt-0.5">
+            {dashboard.absent}
           </div>
-          <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-            <UserX className="w-5 h-5" />
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Daily salary deduction</div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-[12px] text-slate-500 dark:text-slate-400">On Leave</div>
+          <div className="text-[24px] font-bold font-mono tabular-nums text-[#1D4ED8] dark:text-[#3B82F6] mt-0.5">
+            {dashboard.on_leave}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {dashboard.paid_leave} paid · {dashboard.unpaid_leave} unpaid
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 shadow-xs flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">On Leave</div>
-            <div className="text-[26px] font-bold font-mono tabular-nums text-[#1D4ED8] dark:text-[#3B82F6] mt-0.5">
-              {dashboard.on_leave}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {dashboard.paid_leave} paid · {dashboard.unpaid_leave} unpaid
-            </div>
+        <div className="col-span-2 lg:col-span-1 bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-[12px] text-slate-500 dark:text-slate-400">Half Day / OT</div>
+          <div className="text-[24px] font-bold font-mono tabular-nums text-orange-600 dark:text-orange-400 mt-0.5">
+            {dashboard.half_day}
           </div>
-          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1D4ED8] dark:text-[#3B82F6] flex items-center justify-center shrink-0">
-            <UserMinus className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="col-span-2 lg:col-span-1 bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 shadow-xs flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">Half Day</div>
-            <div className="text-[26px] font-bold font-mono tabular-nums text-orange-600 dark:text-orange-400 mt-0.5">
-              {dashboard.half_day}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {Number(dashboard.overtime_count || 0) > 0
-                ? `${dashboard.overtime_count} OT`
-                : '0.5 day paid credit'}
-              {Number(dashboard.manual_edit_count || 0) > 0 ? ` · ${dashboard.manual_edit_count} edited` : ''}
-            </div>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
-            <CalendarClock className="w-5 h-5" />
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {Number(dashboard.overtime_count || 0) > 0
+              ? `${dashboard.overtime_count} with OT`
+              : '0.5 day paid credit'}
+            {Number(dashboard.manual_edit_count || 0) > 0 ? ` · ${dashboard.manual_edit_count} edited` : ''}
           </div>
         </div>
       </div>
@@ -1051,6 +1044,28 @@ export function AttendanceView({
                   Clear
                 </button>
               )}
+              <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg ml-auto md:ml-0" role="group" aria-label="Attendance view layout">
+                {([
+                  { id: 'cards', label: 'Cards', icon: LayoutGrid },
+                  { id: 'sheet', label: 'Sheet', icon: Table2 },
+                ] as const).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = dailyViewMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleChangeDailyViewMode(opt.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        active ? 'bg-white dark:bg-slate-900 text-[#172554] dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[12px] text-slate-600 dark:text-slate-400">
@@ -1082,7 +1097,198 @@ export function AttendanceView({
             onBulkDelete={() => setBulkAttDeleteOpen(true)}
           />
 
-          {/* Daily Attendance Table */}
+          {/* Daily Attendance Cards View (Quick Tap) */}
+          {dailyViewMode === 'cards' ? (
+            <div className="space-y-4">
+              {loadingDaily ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-slate-500">
+                  Loading attendance records...
+                </div>
+              ) : dailyRows.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-slate-500">
+                  {allEmployees.length === 0
+                    ? 'No employees added yet. Add employees from the Employees module to begin marking attendance.'
+                    : 'No employees match the current search or filters.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {dailyPager.pageItems.map((row) => {
+                    const draft = drafts[row.employee_id] || {
+                      status: (row.status || 'Present') as AttendanceStatus,
+                      leave_type: (row.leave_type || 'None') as LeaveType,
+                      check_in: row.check_in || '',
+                      check_out: row.check_out || '',
+                      notes: row.notes || '',
+                      dirty: false,
+                    };
+                    const sched = resolveEmployeeDutySchedule(row, defaultSchedule);
+                    const effectiveStatus = draft.dirty ? draft.status : (row.status || 'Present');
+                    const effectiveLeave = draft.dirty ? draft.leave_type : ((row.leave_type || 'None') as LeaveType);
+                    const showTimes = effectiveStatus === 'Present' || effectiveStatus === 'Half Day';
+                    const activeCheckIn = draft.dirty ? draft.check_in : (row.check_in || '');
+                    const activeCheckOut = draft.dirty ? draft.check_out : (row.check_out || '');
+                    const liveMetrics = showTimes
+                      ? calculateDailyAttendanceMetrics({
+                          checkIn: activeCheckIn,
+                          checkOut: activeCheckOut,
+                          schedule: sched,
+                          currentStatus: effectiveStatus,
+                        })
+                      : null;
+                    const isClocking = clockingRowId === row.employee_id;
+                    return (
+                      <div
+                        key={row.employee_id}
+                        className={`bg-white dark:bg-slate-900 border rounded-xl p-4 flex flex-col gap-3 ${
+                          draft.dirty
+                            ? 'border-[#1D4ED8]'
+                            : 'border-[#E2E8F0] dark:border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#172554] dark:text-white text-[14.5px] truncate">{row.full_name}</div>
+                            <div className="text-[11.5px] text-slate-500 truncate">
+                              {row.employee_code} · {row.department || 'General'} · {formatTime12Hour(sched.officeStart)}–{formatTime12Hour(sched.officeEnd)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => jumpToEmployeeCalendar(row.employee_id)}
+                            title="Open monthly calendar"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer shrink-0"
+                          >
+                            <CalendarDays className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        {canManageAttendance && (
+                          <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11.5px] font-semibold">
+                            {([
+                              { k: 'P', st: 'Present' as AttendanceStatus, lt: 'None' as LeaveType, title: 'Present' },
+                              { k: 'A', st: 'Absent' as AttendanceStatus, lt: 'None' as LeaveType, title: 'Absent' },
+                              { k: 'HD', st: 'Half Day' as AttendanceStatus, lt: 'None' as LeaveType, title: 'Half Day' },
+                              { k: 'PL', st: 'Leave' as AttendanceStatus, lt: 'Paid' as LeaveType, title: 'Paid Leave' },
+                              { k: 'UL', st: 'Leave' as AttendanceStatus, lt: 'Unpaid' as LeaveType, title: 'Unpaid Leave' },
+                            ]).map((btn) => {
+                              const active = effectiveStatus === btn.st && (btn.st !== 'Leave' || effectiveLeave === btn.lt);
+                              return (
+                                <button
+                                  key={btn.k}
+                                  type="button"
+                                  title={btn.title}
+                                  onClick={() =>
+                                    updateDraft(row.employee_id, {
+                                      status: btn.st,
+                                      leave_type: btn.lt,
+                                      check_in: btn.st === 'Present' || btn.st === 'Half Day' ? (draft.check_in || row.check_in || sched.officeStart) : '',
+                                      check_out: btn.st === 'Present' || btn.st === 'Half Day' ? (draft.check_out || row.check_out || sched.officeEnd) : '',
+                                    })
+                                  }
+                                  className={`py-1.5 rounded-md cursor-pointer transition-colors ${
+                                    active
+                                      ? btn.k === 'A'
+                                        ? 'bg-rose-600 text-white'
+                                        : btn.k === 'HD'
+                                          ? 'bg-orange-500 text-white'
+                                          : btn.k === 'UL'
+                                            ? 'bg-amber-600 text-white'
+                                            : btn.k === 'PL'
+                                              ? 'bg-[#1D4ED8] text-white'
+                                              : 'bg-emerald-600 text-white'
+                                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700'
+                                  }`}
+                                >
+                                  {btn.k}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between text-[12px] pt-1 border-t border-slate-100 dark:border-slate-800">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {showTimes && (activeCheckIn || activeCheckOut)
+                              ? `${formatTime12Hour(activeCheckIn)} – ${formatTime12Hour(activeCheckOut)}`
+                              : formatAttendanceStatusLabel(effectiveStatus, effectiveLeave)}
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                            {liveMetrics ? (
+                              <>
+                                {liveMetrics.workMinutes > 0 ? formatMinutesDuration(liveMetrics.workMinutes) : '—'}
+                                {liveMetrics.lateMinutes > 0 ? ` · Late ${liveMetrics.lateMinutes}m` : ''}
+                                {liveMetrics.overtimeMinutes > 0 ? ` · OT ${formatMinutesDuration(liveMetrics.overtimeMinutes)}` : ''}
+                              </>
+                            ) : (
+                              row.status ? 'Saved' : 'Not marked'
+                            )}
+                          </span>
+                        </div>
+
+                        {canManageAttendance && (
+                          <div className="flex items-center gap-1.5 pt-1">
+                            {showTimes && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isClocking}
+                                  onClick={() => void handleOneClickCheckIn(row)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                                >
+                                  <LogIn className="w-3 h-3" /> In
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isClocking}
+                                  onClick={() => void handleOneClickCheckOut(row)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                                >
+                                  <LogOut className="w-3 h-3" /> Out
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditFromDaily(row)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer ml-auto"
+                              title="Edit time & notes"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void saveSingleRow(row)}
+                              disabled={savingRowId === row.employee_id}
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-semibold rounded-lg cursor-pointer ${
+                                draft.dirty
+                                  ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
+                                  : 'border border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              {savingRowId === row.employee_id ? '...' : 'Save'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {dailyRows.length > 0 && (
+                <Pagination
+                  page={dailyPager.page}
+                  pageSize={dailyPager.pageSize}
+                  totalItems={dailyPager.totalItems}
+                  totalPages={dailyPager.totalPages}
+                  onPageChange={dailyPager.setPage}
+                  onPageSizeChange={dailyPager.setPageSize}
+                  itemLabel="employees"
+                />
+              )}
+            </div>
+          ) : (
+          /* Daily Attendance Table */
           <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
             <div className="overflow-x-auto erp-scroll">
             <table className="w-full text-left border-collapse">
@@ -1363,6 +1569,15 @@ export function AttendanceView({
                               </button>
                               <button
                                 type="button"
+                                onClick={() => jumpToEmployeeCalendar(row.employee_id)}
+                                title="Open monthly calendar"
+                                aria-label={`Calendar for ${row.full_name}`}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <CalendarDays className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openEditFromDaily(row)}
                                 title="Manual edit attendance"
                                 aria-label={`Edit attendance for ${row.full_name}`}
@@ -1409,6 +1624,7 @@ export function AttendanceView({
               />
             )}
           </div>
+          )}
         </div>
       )}
 

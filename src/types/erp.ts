@@ -471,6 +471,10 @@ export interface Employee {
   custom_policy_enabled?: number;
   weekly_holidays?: string | null;
   working_days_per_month?: number | null;
+  overtime_divisor?: number | null;
+  late_deduction_divisor?: number | null;
+  paid_leave_deducts_salary?: number | null;
+  unpaid_leave_deducts_daily?: number | null;
   late_deduction_mode?: 'per_minute' | 'per_hour' | 'repeated_late' | 'none' | null;
   late_rate_per_minute?: number | null;
   late_rate_per_hour?: number | null;
@@ -588,7 +592,7 @@ export interface HrDashboardSummary {
 
 export interface UnifiedHistoryEvent {
   id: string;
-  category: 'profile' | 'salary' | 'attendance' | 'leave' | 'overtime' | 'advance' | 'settings';
+  category: 'profile' | 'salary' | 'attendance' | 'leave' | 'overtime' | 'advance' | 'loan' | 'settings';
   action: string;
   title: string;
   old_value?: string;
@@ -819,6 +823,10 @@ export interface AttendanceSalaryPreview {
   defaults?: {
     dailySalary: number;
     hourlyRate: number;
+    salaryDivisor?: number;
+    overtimeDivisor?: number;
+    lateDeductionDivisor?: number;
+    leaveDeductionDays?: number;
     lateDeductionMode?: LateDeductionMode;
     lateDays?: number;
     lateRatePerMinute: number;
@@ -840,9 +848,12 @@ export interface AttendanceSalaryPreview {
     absentHalfDeduction: number;
     bonus?: number;
     advanceAmount?: number;
+    loanId?: number | null;
+    loanDeduction?: number;
     otherDeductions?: number;
     netSalary: number;
   };
+  active_loan?: EmployeeLoan | null;
   calculation: {
     salaryType: 'Monthly' | 'Daily' | 'Hourly' | 'Contract';
     dailyRate: number;
@@ -911,6 +922,9 @@ export interface SalaryPayment {
   adjustment_reason?: string;
   base_salary: number;
   advance_amount: number;
+  loan_id?: number | null;
+  loan_deduction?: number;
+  loan_deduction_manual?: number;
   deductions: number;
   bonus: number;
   net_salary?: number;
@@ -932,6 +946,117 @@ export interface SalaryPayment {
   notes: string;
   created_at?: string;
   updated_at?: string;
+}
+
+export type LoanTransactionType =
+  | 'Loan Issued'
+  | 'Salary Deduction'
+  | 'Cash Repayment'
+  | 'Installment Adjustment';
+
+export interface EmployeeLoan {
+  id: number;
+  loan_code: string;
+  employee_id: number;
+  employee_code?: string;
+  employee_name?: string;
+  loan_amount: number;
+  monthly_installment: number;
+  total_repaid: number;
+  outstanding_balance: number;
+  issue_date: string;
+  reason: string;
+  notes: string;
+  payment_method: string;
+  status: 'Active' | 'Completed';
+  cashbook_entry_id: number | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmployeeLoanTransaction {
+  id: number;
+  tx_ref: string;
+  loan_id: number;
+  loan_code?: string;
+  employee_id: number;
+  tx_date: string;
+  tx_type: LoanTransactionType;
+  amount: number;
+  payment_method: string;
+  description: string;
+  notes: string;
+  balance_after: number;
+  related_salary_id: number | null;
+  related_cashbook_id: number | null;
+  related_journal_id: number | null;
+  reversal_of_tx_id: number | null;
+  is_reversed: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CashbookEntry {
+  id: number;
+  entry_ref: string;
+  entry_date: string;
+  direction: 'Cash In' | 'Cash Out';
+  category: string;
+  amount: number;
+  payment_method: string;
+  reference_type: string;
+  reference_id: number | null;
+  employee_id: number | null;
+  description: string;
+  notes: string;
+  is_reversed: number;
+  reversal_of_id: number | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface AccountingJournalEntry {
+  id: number;
+  journal_ref: string;
+  entry_date: string;
+  source_type: string;
+  source_id: number | null;
+  employee_id: number | null;
+  debit_account: string;
+  credit_account: string;
+  amount: number;
+  description: string;
+  is_reversed: number;
+  reversal_of_id: number | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface EmployeeLoanDashboardData {
+  employee: { id: number; employee_code: string; full_name: string; monthly_salary: number };
+  active_loan: EmployeeLoan | null;
+  loans: EmployeeLoan[];
+  summary: {
+    total_loan_amount: number;
+    total_repaid: number;
+    remaining_balance: number;
+    monthly_installment: number;
+    status: 'Active' | 'Completed' | 'None';
+    progress_percent: number;
+    issue_date: string | null;
+    next_expected_installment: string | null;
+    active_loan_count: number;
+    completed_loan_count: number;
+  };
+  transactions: EmployeeLoanTransaction[];
+  cashbook_entries: CashbookEntry[];
+  journal_entries: AccountingJournalEntry[];
+  accounting_reconciliation: {
+    loan_balance: number;
+    receivable_ledger_balance: number;
+    matches: boolean;
+  };
 }
 
 export interface SalaryDetailsData {
@@ -1036,6 +1161,9 @@ export interface CompanySettings {
   // Extended Employee & Payroll Global Settings
   salary_default_type?: string;
   salary_working_days?: string;
+  overtime_divisor?: string;
+  late_deduction_divisor?: string;
+  leave_deduction_days?: string;
   attendance_weekly_holidays?: string;
   late_deduction_enabled?: string;
   late_deduction_mode?: string;

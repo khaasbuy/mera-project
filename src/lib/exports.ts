@@ -2829,13 +2829,39 @@ export function exportSalarySlipPDF(
             (isDaily ? 0 : absentHalfDed) -
             otherDed -
             Number(salary.advance_amount || 0) -
+            Number(salary.loan_deduction || 0) -
             Number(salary.deductions || 0)
         );
 
+  const parsedSnap = (() => {
+    try {
+      return JSON.parse(String(salary.policy_snapshot_json || '{}')) as Record<string, unknown>;
+    } catch {
+      return {} as Record<string, unknown>;
+    }
+  })();
+  const salaryDivisorSnap = Number(parsedSnap.salary_divisor || salary.working_days || 30);
+  const otDivisorSnap = Number(parsedSnap.overtime_divisor ?? 6);
+  const lateDivisorSnap = Number(parsedSnap.late_deduction_divisor ?? 8);
+  const leaveDedDaysSnap = Number(parsedSnap.leave_deduction_days ?? 1);
+  const dailySalaryVal =
+    Number(parsedSnap.daily_salary || 0) > 0
+      ? Number(parsedSnap.daily_salary)
+      : Math.round((baseAmt / Math.max(1, salaryDivisorSnap)) * 100) / 100;
+  const lateHoursDisplay = Math.round((lateMins / 60) * 100) / 100;
+
   const slipRows: string[][] = [
     [
-      salary.salary_type === 'Daily' ? 'Daily Wage Rate' : 'Basic Monthly Salary',
+      salary.salary_type === 'Daily' ? '1. Daily Wage Rate' : '1. Basic Monthly Salary',
       formatCurrency(salary.base_salary || salary.amount, currency),
+    ],
+    [
+      `2. Daily Salary (÷ ${salaryDivisorSnap})`,
+      formatCurrency(dailySalaryVal, currency),
+    ],
+    [
+      `3–7. Attendance (P: ${salary.present_days || 0}, A: ${salary.absent_days || 0}, Paid L: ${salary.paid_leave_days || 0}, Unpaid L: ${salary.unpaid_leave_days || 0}, Late Days: ${salary.late_days || 0})`,
+      `Half Days: ${salary.half_days || 0}`,
     ],
   ];
   if (isDaily && hasAttendance) {
@@ -2850,7 +2876,7 @@ export function exportSalarySlipPDF(
   if (normalOtHrs > 0 || holidayOtHrs > 0) {
     if (normalOtHrs > 0 || normalOtAmt > 0) {
       slipRows.push([
-        `Normal Overtime (${normalOtHrs} hrs${normalOtRate > 0 ? ` × ${formatCurrency(normalOtRate, currency)}/hr` : ''})`,
+        `10–11. Normal Overtime (${normalOtHrs} hrs${normalOtRate > 0 ? ` × ${formatCurrency(normalOtRate, currency)}/hr` : ''}, ÷ ${otDivisorSnap})`,
         `+ ${formatCurrency(normalOtAmt, currency)}`,
       ]);
     }
@@ -2860,38 +2886,29 @@ export function exportSalarySlipPDF(
         `+ ${formatCurrency(holidayOtAmt, currency)}`,
       ]);
     }
-  } else if (otHours > 0 || otAmt > 0) {
+  } else {
     slipRows.push([
-      `Overtime (${otHours} hrs${otRate > 0 ? ` × ${formatCurrency(otRate, currency)}/hr` : ''})${salary.ot_manual ? ' [Manual]' : ''}`,
+      `10–11. Overtime (${otHours} hrs${otRate > 0 ? ` × ${formatCurrency(otRate, currency)}/hr` : ''}${otDivisorSnap > 0 ? `, ÷ ${otDivisorSnap}` : ''})${salary.ot_manual ? ' [Manual]' : ''}`,
       `+ ${formatCurrency(otAmt, currency)}`,
     ]);
   }
-  if (otherAllow > 0) {
-    slipRows.push(['Other Allowances', `+ ${formatCurrency(otherAllow, currency)}`]);
-  }
-  if (Number(salary.bonus || 0) > 0) {
-    slipRows.push(['Bonus', `+ ${formatCurrency(salary.bonus || 0, currency)}`]);
-  }
+  slipRows.push([
+    `12. Other Allowances${Number(salary.bonus || 0) > 0 ? ` (incl. Bonus ${formatCurrency(salary.bonus || 0, currency)})` : ''}`,
+    `+ ${formatCurrency(otherAllow + Number(salary.bonus || 0), currency)}`,
+  ]);
   if (manualAdj !== 0) {
     slipRows.push([
       `Manual Adjustment${salary.adjustment_reason ? ` (${salary.adjustment_reason})` : ''}`,
       `${manualAdj >= 0 ? '+ ' : '- '}${formatCurrency(Math.abs(manualAdj), currency)}`,
     ]);
   }
-  if (lateMins > 0 || lateDed > 0 || Number(salary.late_days || 0) > 0) {
-    const lateDetail = [
-      `${lateMins} min`,
-      Number(salary.late_days || 0) > 0 ? `${salary.late_days} day(s)` : '',
-      salary.late_deduction_mode ? salary.late_deduction_mode.replace('_', ' ') : '',
-    ].filter(Boolean).join(', ');
-    slipRows.push([
-      `Less: Late Coming Deduction (${lateDetail})${salary.late_deduction_manual ? ' [Manual]' : ''}`,
-      `- ${formatCurrency(lateDed, currency)}`,
-    ]);
-  }
+  slipRows.push([
+    `8–9. Less: Late Deduction (${lateHoursDisplay} hrs / ${lateMins} min, ÷ ${lateDivisorSnap})${salary.late_deduction_manual ? ' [Manual]' : ''}`,
+    `- ${formatCurrency(lateDed, currency)}`,
+  ]);
   if (Number(salary.unpaid_leave_days || 0) > 0 || leaveDed > 0) {
     slipRows.push([
-      `Less: Unpaid Leave Deduction (${salary.unpaid_leave_days || 0} day(s))${salary.leave_deduction_manual ? ' [Manual]' : ''}`,
+      `Less: Unpaid Leave Deduction (${salary.unpaid_leave_days || 0} day(s)${leaveDedDaysSnap !== 1 ? ` × ${leaveDedDaysSnap}x` : ''})${salary.leave_deduction_manual ? ' [Manual]' : ''}`,
       `- ${formatCurrency(leaveDed, currency)}`,
     ]);
   }
@@ -2904,13 +2921,21 @@ export function exportSalarySlipPDF(
   if (Number(salary.advance_amount || 0) > 0) {
     slipRows.push(['Less: Salary Advance', `- ${formatCurrency(salary.advance_amount || 0, currency)}`]);
   }
-  if (otherDed > 0 || Number(salary.deductions || 0) > 0) {
-    slipRows.push(['Less: Other Deductions', `- ${formatCurrency(otherDed + Number(salary.deductions || 0), currency)}`]);
+  if (Number(salary.loan_deduction || 0) > 0) {
+    slipRows.push(['Less: Loan Installment', `- ${formatCurrency(salary.loan_deduction || 0, currency)}`]);
   }
+  slipRows.push([
+    '13. Less: Other Deductions',
+    `- ${formatCurrency(otherDed + Number(salary.deductions || 0), currency)}`,
+  ]);
+  slipRows.push([
+    '14. Final Payable Salary (Basic + OT + Allowances − Late − Unpaid Leave − Deductions)',
+    formatCurrency(netPayable, currency),
+  ]);
 
   renderStyledTable(doc, {
     startY: tableStartY,
-    head: [['Payroll Component', 'Amount']],
+    head: [['Monthly Salary Statement Item', 'Amount']],
     body: slipRows,
     styles: { fontSize: 8.6, cellPadding: 6 },
     columnStyles: {
@@ -2963,6 +2988,73 @@ export function exportSalarySlipPDF(
     `Salary Slip — ${salary.employee_name || 'Employee'} (${salary.month_label})`,
     mode
   );
+}
+
+export function exportSalaryStatementExcel(
+  salaries: SalaryPayment[],
+  filename = `US-Printings-Salary-Statement-${new Date().toISOString().slice(0, 10)}.xlsx`
+): void {
+  const rows = salaries.map((s) => {
+    const snap = (() => {
+      try {
+        return JSON.parse(String(s.policy_snapshot_json || '{}')) as Record<string, unknown>;
+      } catch {
+        return {} as Record<string, unknown>;
+      }
+    })();
+    const salaryDiv = Number(snap.salary_divisor || s.working_days || 30);
+    const otDiv = Number(snap.overtime_divisor ?? 6);
+    const lateDiv = Number(snap.late_deduction_divisor ?? 8);
+    const baseSalary = Number(s.base_salary || s.amount || 0);
+    const dailySalary =
+      Number(snap.daily_salary || 0) > 0
+        ? Number(snap.daily_salary)
+        : Math.round((baseSalary / Math.max(1, salaryDiv)) * 100) / 100;
+    const lateHours = Math.round(((Number(s.late_minutes || 0)) / 60) * 100) / 100;
+    const otHours = Number(s.ot_hours || 0);
+    const otherAllowances = Math.round((Number(s.other_allowances || 0) + Number(s.bonus || 0)) * 100) / 100;
+    const otherDeductions = Math.round((Number(s.other_deductions || 0) + Number(s.deductions || 0)) * 100) / 100;
+    const finalPayable = Number(s.net_salary ?? (Number(s.amount || 0) + Number(s.remaining_salary || 0)));
+
+    return {
+      'Employee Code': s.employee_code || '',
+      'Employee Name': s.employee_name || '',
+      Department: s.department || '',
+      Month: s.month_label || s.month_key || '',
+      'Salary Type': s.salary_type || 'Monthly',
+      '1. Basic Monthly Salary': baseSalary,
+      '2. Daily Salary': dailySalary,
+      'Salary Divisor': salaryDiv,
+      'OT Divisor': otDiv,
+      'Late Divisor': lateDiv,
+      '3. Present Days': Number(s.present_days || 0),
+      '4. Absent Days': Number(s.absent_days || 0),
+      'Half Days': Number(s.half_days || 0),
+      '5. Paid Leave Days': Number(s.paid_leave_days || 0),
+      '6. Unpaid Leave Days': Number(s.unpaid_leave_days || 0),
+      '7. Late Days': Number(s.late_days || 0),
+      '8. Total Late Hours': lateHours,
+      '9. Total Late Deduction': Number(s.late_deduction || 0),
+      '10. Total Overtime Hours': otHours,
+      '11. Total Overtime Payment': Number(s.ot_amount || 0),
+      '12. Other Allowances': otherAllowances,
+      'Unpaid Leave Deduction': Number(s.leave_deduction || 0),
+      'Advance Deducted': Number(s.advance_amount || 0),
+      'Loan Deduction': Number(s.loan_deduction || 0),
+      '13. Other Deductions': otherDeductions,
+      '14. Final Payable Salary': finalPayable,
+      'Paid Amount': Number(s.amount || 0),
+      'Remaining Balance': Number(s.remaining_salary || 0),
+      Status: s.status || '',
+      Approval: s.approval_status || 'Draft',
+      Locked: s.is_locked ? 'Yes' : 'No',
+    };
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Monthly Salary Statement');
+  XLSX.writeFile(wb, filename);
 }
 
 export function exportSalaryHistoryPDF(

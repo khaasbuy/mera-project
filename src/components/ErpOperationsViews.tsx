@@ -5,6 +5,7 @@ import {
   CalendarCheck2,
   Camera,
   Clock,
+  Columns2,
   Download,
   Edit3,
   Eye,
@@ -19,6 +20,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Table2,
   Trash2,
   Unlock,
   UserCheck,
@@ -31,6 +33,13 @@ import {
   EmployeeLedgerPanel,
   QuickLedgerEntryModal,
 } from './EmployeeLedgerPanel';
+import {
+  SalaryCardsView,
+  SalaryCompactSheetView,
+  SalarySplitWorkspaceView,
+  type SalaryViewMode,
+} from './SalaryWorkspaceViews';
+import { EasyMonthlyPayroll } from './EasyMonthlyPayroll';
 import {
   EMPLOYMENT_STATUS_OPTIONS,
   getEmploymentStatusClasses,
@@ -78,6 +87,7 @@ import {
   exportSalariesReportPDF,
   exportSalaryHistoryPDF,
   exportSalarySlipPDF,
+  exportSalaryStatementExcel,
   exportSupplierLedgerPDF,
   exportSuppliersReportPDF,
 } from '../lib/exports';
@@ -4090,6 +4100,38 @@ export function EmployeesView({
   const [salPayStatus, setSalPayStatus] = useState('all');
   const [salFromDate, setSalFromDate] = useState('');
   const [salToDate, setSalToDate] = useState('');
+  const [salSectionTab, setSalSectionTab] = useState<'monthly' | 'all'>(() => {
+    try {
+      const saved = localStorage.getItem('usprintings_salary_section_tab');
+      return saved === 'all' || saved === 'monthly' ? saved : 'monthly';
+    } catch {
+      return 'monthly';
+    }
+  });
+  const handleChangeSalSectionTab = (tab: 'monthly' | 'all') => {
+    setSalSectionTab(tab);
+    try {
+      localStorage.setItem('usprintings_salary_section_tab', tab);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const [salViewMode, setSalViewMode] = useState<SalaryViewMode>(() => {
+    try {
+      const saved = localStorage.getItem('usprintings_salary_view_mode');
+      return saved === 'split' || saved === 'sheet' || saved === 'cards' ? saved : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
+  const handleChangeSalViewMode = (modeVal: SalaryViewMode) => {
+    setSalViewMode(modeVal);
+    try {
+      localStorage.setItem('usprintings_salary_view_mode', modeVal);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [empOpen, setEmpOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
@@ -5224,20 +5266,48 @@ export function EmployeesView({
         </div>
       );
     }
+    const salBasicTotal = salaries.reduce((sum, r) => sum + Number(r.base_salary || r.amount || 0), 0);
     const salNetTotal = salaries.reduce((sum, r) => sum + Number(r.net_salary ?? (Number(r.amount || 0) + Number(r.remaining_salary || 0))), 0);
     const salPaidTotal = salaries.reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const salRemTotal = salaries.reduce((sum, r) => sum + Number(r.remaining_salary || 0), 0);
     const salLateTotal = salaries.reduce((sum, r) => sum + Number(r.late_deduction || 0), 0);
     const salOtTotal = salaries.reduce((sum, r) => sum + Number(r.ot_amount || 0), 0);
     const salLeaveDedTotal = salaries.reduce((sum, r) => sum + Number(r.leave_deduction || 0), 0);
+    const salAdvanceTotal = salaries.reduce((sum, r) => sum + Number(r.advance_amount || 0), 0);
+    const salOtherCutTotal = salaries.reduce((sum, r) => sum + Number(r.other_deductions || 0) + Number(r.deductions || 0), 0);
+    const salTotalCuts = salLateTotal + salLeaveDedTotal + salAdvanceTotal + salOtherCutTotal;
+    const salDraftCount = salaries.filter((r) => (r.approval_status || 'Draft') === 'Draft' && Number(r.is_locked || 0) !== 1).length;
+    const salLockedCount = salaries.filter((r) => Number(r.is_locked || 0) === 1).length;
+    const sharedSalHandlers = {
+      currency,
+      settings,
+      canEditSalaries,
+      canApproveSalaries,
+      onOpenDetails: (s: SalaryPayment) => void openSalaryDetails(s),
+      onEdit: openEditSalary,
+      onWorkflow: (id: number, action: 'approve' | 'finalize') => void handleSalaryWorkflow(id, action),
+      onRequestUnlock: (s: SalaryPayment) => { setUnlockSalTarget(s); setUnlockSalReason(''); },
+      onRequestDelete: (s: SalaryPayment) => setSalDeleteTarget(s),
+    };
+    const paginationNode = salaries.length > 0 ? (
+      <Pagination
+        page={salariesPager.page}
+        pageSize={salariesPager.pageSize}
+        totalItems={salariesPager.totalItems}
+        totalPages={salariesPager.totalPages}
+        onPageChange={salariesPager.setPage}
+        onPageSizeChange={salariesPager.setPageSize}
+        itemLabel="salary records"
+      />
+    ) : null;
     return (
       <div className="space-y-5 max-w-[1440px] mx-auto">
         <div className={salOpen ? 'hidden' : 'space-y-5'}>
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h2 className="text-[22px] font-bold text-[#1E293B] tracking-tight">Salary Management</h2>
-            <p className="text-[13.5px] text-slate-500 mt-0.5">
-              {salaries.length} records · OT: <span className="font-mono font-semibold text-[#1D4ED8]">{formatCurrency(salOtTotal, currency)}</span> · Late/Leave Ded: <span className="font-mono font-semibold text-rose-700">{formatCurrency(salLateTotal + salLeaveDedTotal, currency)}</span> · Net: <span className="font-mono font-semibold text-slate-900">{formatCurrency(salNetTotal, currency)}</span> · Paid: <span className="font-mono font-semibold text-emerald-700">{formatCurrency(salPaidTotal, currency)}</span> · Remaining: <span className="font-mono font-semibold text-amber-700">{formatCurrency(salRemTotal, currency)}</span>
+            <p className="text-[13px] text-slate-500 mt-0.5">
+              Monthly ÷ {Number(settings.salary_working_days || 30)} daily · Daily ÷ {Number(settings.overtime_divisor ?? 6)} OT · Daily ÷ {Number(settings.late_deduction_divisor || 8)} late
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -5257,7 +5327,7 @@ export function EmployeesView({
                   toDate: salToDate,
                 });
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-medium rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-medium rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-4 h-4" /> Print
             </button>
@@ -5274,9 +5344,22 @@ export function EmployeesView({
                   toDate: salToDate,
                 });
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-medium rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13px] font-medium rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4" /> PDF Report
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (salaries.length === 0) {
+                  onToast(EMPTY_FILTER_MESSAGE, 'error');
+                  return;
+                }
+                exportSalaryStatementExcel(salaries);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[13px] font-medium rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" /> Excel
             </button>
             {canEditSalaries && (
               <button
@@ -5285,20 +5368,99 @@ export function EmployeesView({
                   setBulkPayrollEmpIds(employees.filter((e) => e.is_active !== 0).map((e) => e.id));
                   setBulkPayrollOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[13px] font-semibold rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[13px] font-semibold rounded-lg cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className="w-4 h-4" /> Monthly Payroll
               </button>
             )}
             {canEditSalaries && (
-              <button type="button" onClick={openNewSalary} className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold rounded-lg cursor-pointer w-fit">
+              <button type="button" onClick={openNewSalary} className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold rounded-lg cursor-pointer w-fit whitespace-nowrap">
                 <Plus className="w-4 h-4" /> Generate Salary
               </button>
             )}
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col xl:flex-row gap-3">
+        {/* Section Tabs: Easy Monthly Payroll vs All Salaries Workspace */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-lg" role="tablist" aria-label="Salary sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={salSectionTab === 'monthly'}
+              onClick={() => handleChangeSalSectionTab('monthly')}
+              className={`px-3.5 py-1.5 text-[13px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                salSectionTab === 'monthly'
+                  ? 'bg-white text-[#172554] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Monthly Payroll
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={salSectionTab === 'all'}
+              onClick={() => handleChangeSalSectionTab('all')}
+              className={`px-3.5 py-1.5 text-[13px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                salSectionTab === 'all'
+                  ? 'bg-white text-[#172554] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Salaries ({salaries.length})
+            </button>
+          </div>
+        </div>
+
+        {salSectionTab === 'monthly' && (
+          <EasyMonthlyPayroll
+            employees={employees}
+            salaries={salaries}
+            settings={settings}
+            currency={currency}
+            canEditSalaries={canEditSalaries}
+            onSaved={loadSalaries}
+            onToast={onToast}
+          />
+        )}
+
+        <div className={salSectionTab === 'all' ? 'space-y-5' : 'hidden'}>
+        {/* Minimal 5-Box Summary Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="text-[12px] text-slate-500">Salary Records</div>
+            <div className="text-[22px] font-bold font-mono tabular-nums text-[#172554] mt-0.5">{salaries.length}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">{salDraftCount} draft · {salLockedCount} locked</div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="text-[12px] text-slate-500">Basic Total</div>
+            <div className="text-[20px] font-bold font-mono tabular-nums text-slate-900 mt-0.5 truncate">{formatCurrency(salBasicTotal, currency)}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Before OT &amp; cuts</div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="text-[12px] text-slate-500">Overtime Added</div>
+            <div className="text-[20px] font-bold font-mono tabular-nums text-emerald-700 mt-0.5 truncate">+{formatCurrency(salOtTotal, currency)}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Daily ÷ {Number(settings.overtime_divisor ?? 6)} default</div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="text-[12px] text-slate-500">Total Deductions</div>
+            <div className="text-[20px] font-bold font-mono tabular-nums text-rose-700 mt-0.5 truncate">−{formatCurrency(salTotalCuts, currency)}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5 truncate">Late, leave &amp; advances</div>
+          </div>
+          <div className="col-span-2 lg:col-span-1 bg-white border border-slate-200 rounded-xl p-4">
+            <div className="text-[12px] text-slate-500">Final Payable</div>
+            <div className="text-[20px] font-bold font-mono tabular-nums text-[#172554] mt-0.5 truncate">{formatCurrency(salNetTotal, currency)}</div>
+            <div className="text-[11px] font-mono tabular-nums mt-0.5 truncate">
+              <span className="text-emerald-700">Paid {formatCurrency(salPaidTotal, currency)}</span>
+              <span className="text-slate-300 mx-1">·</span>
+              <span className="text-amber-700">Bal {formatCurrency(salRemTotal, currency)}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Toolbar + 3-Mode View Switcher */}
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col xl:flex-row xl:items-center gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -5336,6 +5498,29 @@ export function EmployeesView({
                 Clear
               </button>
             )}
+            <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-lg ml-auto xl:ml-1" role="group" aria-label="Salary view layout">
+              {([
+                { id: 'cards', label: 'Cards', icon: LayoutGrid },
+                { id: 'split', label: 'Split', icon: Columns2 },
+                { id: 'sheet', label: 'Sheet', icon: Table2 },
+              ] as const).map((opt) => {
+                const Icon = opt.icon;
+                const active = salViewMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleChangeSalViewMode(opt.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      active ? 'bg-white text-[#172554] shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -5350,235 +5535,45 @@ export function EmployeesView({
           onBulkDelete={() => setBulkSalDeleteOpen(true)}
         />
 
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto erp-scroll">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11.5px] font-semibold text-slate-600">
-                <th className="py-2 pl-3 pr-1 w-9">
-                  <BulkCheckbox
-                    checked={salSelection.pageAllSelected(pageSalaryIds)}
-                    indeterminate={salSelection.pageSomeSelected(pageSalaryIds)}
-                    onChange={() => salSelection.togglePage(pageSalaryIds)}
-                    ariaLabel="Select all salary records on this page"
-                  />
-                </th>
-                <th className="py-2 px-2 erp-sticky-left">Employee</th>
-                <th className="py-2 px-2">Month / Type</th>
-                <th className="py-2 px-2 text-right">Basic</th>
-                <th className="py-2 px-2 text-right">OT</th>
-                <th className="py-2 px-2 text-right">Late Ded.</th>
-                <th className="py-2 px-2 text-right">Leave Ded.</th>
-                <th className="py-2 px-2 text-right">Other (+/−)</th>
-                <th className="py-2 px-2 text-right">Net Salary</th>
-                <th className="py-2 px-2 text-right">Paid / Bal.</th>
-                <th className="py-2 px-2">Status</th>
-                <th className="py-2 px-2.5 text-right erp-sticky-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-[12.5px]">
-              {salaries.length === 0 ? (
-                <tr>
-                  <td colSpan={12} className="py-10 px-5 text-center text-slate-500">
-                    {EMPTY_FILTER_MESSAGE}
-                  </td>
-                </tr>
-              ) : salariesPager.pageItems.map((s) => {
-                const netSal = Number(s.net_salary ?? (Number(s.amount || 0) + Number(s.remaining_salary || 0)));
-                const otherNet =
-                  Number(s.other_allowances || 0) +
-                  Number(s.bonus || 0) +
-                  Number(s.manual_adjustment || 0) -
-                  Number(s.other_deductions || 0) -
-                  Number(s.deductions || 0) -
-                  Number(s.advance_amount || 0);
-                return (
-                <tr
-                  key={s.id}
-                  className={`hover:bg-slate-50 ${salSelection.isSelected(s.id) ? 'bg-blue-50/60 dark:bg-blue-500/10' : ''}`}
-                >
-                  <td className="py-3 pl-4 pr-2 w-10">
-                    <BulkCheckbox
-                      checked={salSelection.isSelected(s.id)}
-                      onChange={() => salSelection.toggleOne(s.id)}
-                      ariaLabel={`Select salary record ${s.employee_name} ${s.month_label}`}
-                    />
-                  </td>
-                  <td className="py-2.5 px-2 erp-sticky-left max-w-[190px]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <EmployeeAvatar name={s.employee_name} photoDataUrl={s.employee_photo_data_url} size="xs" />
-                      <div className="min-w-0">
-                        <div className="font-medium text-slate-900 truncate">{s.employee_name}</div>
-                        <div className="text-[10.5px] text-slate-500 truncate">{s.designation}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="py-3 px-3 whitespace-nowrap">
-                    <div className="font-medium text-slate-800">{s.month_label}</div>
-                    <div className="text-[11px] text-[#1D4ED8] font-medium">{s.salary_type || 'Monthly'}</div>
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono whitespace-nowrap">{formatCurrency(s.base_salary || s.amount, currency)}</td>
-                  <td className="py-3 px-3 text-right font-mono whitespace-nowrap">
-                    {Number(s.ot_amount || 0) > 0 || Number(s.ot_hours || 0) > 0 ? (
-                      <div>
-                        <div className="text-emerald-700 font-semibold">+{formatCurrency(s.ot_amount || 0, currency)}</div>
-                        <div className="text-[10.5px] text-slate-500">
-                          {Number(s.ot_hours || 0)}h{s.ot_manual ? ' (Man.)' : ''}
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono whitespace-nowrap">
-                    {Number(s.late_deduction || 0) > 0 || Number(s.late_minutes || 0) > 0 ? (
-                      <div>
-                        <div className="text-rose-700 font-semibold">−{formatCurrency(s.late_deduction || 0, currency)}</div>
-                        <div className="text-[10.5px] text-slate-500">
-                          {Number(s.late_minutes || 0)}m{s.late_deduction_manual ? ' (Man.)' : ''}
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono whitespace-nowrap">
-                    {Number(s.leave_deduction || 0) > 0 || Number(s.unpaid_leave_days || 0) > 0 || Number(s.paid_leave_days || 0) > 0 ? (
-                      <div>
-                        <div className={Number(s.leave_deduction || 0) > 0 ? 'text-rose-700 font-semibold' : 'text-slate-500'}>
-                          {Number(s.leave_deduction || 0) > 0 ? `−${formatCurrency(s.leave_deduction || 0, currency)}` : 'PKR 0'}
-                        </div>
-                        <div className="text-[10.5px] text-slate-500">
-                          {Number(s.paid_leave_days || 0)}P / {Number(s.unpaid_leave_days || 0)}U
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </td>
-                  <td className={`py-3 px-3 text-right font-mono whitespace-nowrap font-medium ${otherNet > 0 ? 'text-emerald-700' : otherNet < 0 ? 'text-rose-700' : 'text-slate-400'}`}>
-                    {Math.abs(otherNet) < 0.01 ? '—' : `${otherNet > 0 ? '+' : '−'}${formatCurrency(Math.abs(otherNet), currency)}`}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono font-bold text-[#172554] whitespace-nowrap">
-                    {formatCurrency(netSal, currency)}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono whitespace-nowrap text-[12px]">
-                    <div className="text-emerald-700 font-semibold">{formatCurrency(s.amount, currency)}</div>
-                    <div className="text-amber-700">Bal: {formatCurrency(s.remaining_salary || 0, currency)}</div>
-                  </td>
-                  <td className="py-3 px-3">
-                    <div className="space-y-1">
-                      <StatusText status={s.status} />
-                      <div className={`inline-flex items-center gap-1 text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
-                        Number(s.is_locked || 0) === 1
-                          ? 'bg-slate-800 text-white'
-                          : s.approval_status === 'Approved'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-amber-50 text-amber-700'
-                      }`}>
-                        {Number(s.is_locked || 0) === 1 && <Lock className="w-2.5 h-2.5" />}
-                        {s.approval_status || 'Draft'}{Number(s.is_locked || 0) === 1 ? ' · Locked' : ''}
-                      </div>
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-2 text-right whitespace-nowrap erp-sticky-right">
-                    <div className="inline-flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => void openSalaryDetails(s)}
-                        title="View Salary Details, Late & Adjustment History"
-                        aria-label={`View details for ${s.employee_name}`}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                      {canEditSalaries && Number(s.is_locked || 0) !== 1 && (
-                        <button
-                          type="button"
-                          onClick={() => openEditSalary(s)}
-                          title="Edit Salary & Manual Override"
-                          aria-label={`Edit salary for ${s.employee_name}`}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canApproveSalaries && Number(s.is_locked || 0) !== 1 && s.approval_status !== 'Approved' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleSalaryWorkflow(s.id, 'approve')}
-                          title="Approve Salary"
-                          className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canApproveSalaries && Number(s.is_locked || 0) !== 1 && (
-                        <button
-                          type="button"
-                          onClick={() => void handleSalaryWorkflow(s.id, 'finalize')}
-                          title="Finalize & Lock Salary"
-                          className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canApproveSalaries && Number(s.is_locked || 0) === 1 && (
-                        <button
-                          type="button"
-                          onClick={() => { setUnlockSalTarget(s); setUnlockSalReason(''); }}
-                          title="Unlock Salary"
-                          className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer"
-                        >
-                          <Unlock className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => printDocument({ kind: 'salary-slip', salary: s, settings })}
-                        title="Print Salary Slip"
-                        aria-label={`Print slip for ${s.employee_name}`}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => exportSalarySlipPDF(s, settings)}
-                        title="Download Salary Slip PDF"
-                        aria-label={`Download PDF slip for ${s.employee_name}`}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                      </button>
-                      {canEditSalaries && Number(s.is_locked || 0) !== 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setSalDeleteTarget(s)}
-                          title="Delete Salary Record"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );})}
-            </tbody>
-          </table>
-          </div>
-          {salaries.length > 0 && (
-            <Pagination
-              page={salariesPager.page}
-              pageSize={salariesPager.pageSize}
-              totalItems={salariesPager.totalItems}
-              totalPages={salariesPager.totalPages}
-              onPageChange={salariesPager.setPage}
-              onPageSizeChange={salariesPager.setPageSize}
-              itemLabel="salary records"
+        {salViewMode === 'cards' && (
+          <div className="space-y-4">
+            <SalaryCardsView
+              items={salariesPager.pageItems}
+              selectedIds={salSelection.isSelected}
+              onToggleSelect={salSelection.toggleOne}
+              emptyMessage={EMPTY_FILTER_MESSAGE}
+              {...sharedSalHandlers}
             />
-          )}
+            {paginationNode}
+          </div>
+        )}
+
+        {salViewMode === 'split' && (
+          <div className="space-y-4">
+            <SalarySplitWorkspaceView
+              items={salariesPager.pageItems}
+              selectedIds={salSelection.isSelected}
+              onToggleSelect={salSelection.toggleOne}
+              emptyMessage={EMPTY_FILTER_MESSAGE}
+              {...sharedSalHandlers}
+            />
+            {paginationNode}
+          </div>
+        )}
+
+        {salViewMode === 'sheet' && (
+          <SalaryCompactSheetView
+            items={salariesPager.pageItems}
+            selectedIds={salSelection.isSelected}
+            pageAllSelected={salSelection.pageAllSelected(pageSalaryIds)}
+            pageSomeSelected={salSelection.pageSomeSelected(pageSalaryIds)}
+            onTogglePage={() => salSelection.togglePage(pageSalaryIds)}
+            onToggleSelect={salSelection.toggleOne}
+            emptyMessage={EMPTY_FILTER_MESSAGE}
+            footer={paginationNode}
+            {...sharedSalHandlers}
+          />
+        )}
         </div>
 
         {/* Salary Details & Adjustment History Dialog */}
@@ -5670,23 +5665,33 @@ export function EmployeesView({
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           <tr>
-                            <td className="py-2 px-4 font-medium text-slate-900">Basic Salary</td>
-                            <td className="py-2 px-4 text-slate-500">{s.salary_type || 'Monthly'} · {s.working_days || 30} working days</td>
+                            <td className="py-2 px-4 font-medium text-slate-900">1. Basic Monthly Salary</td>
+                            <td className="py-2 px-4 text-slate-500">{s.salary_type || 'Monthly'} · Divisor: {s.working_days || 30}</td>
                             <td className="py-2 px-4 text-right font-mono font-semibold">{formatCurrency(s.base_salary || 0, currency)}</td>
                           </tr>
                           <tr>
-                            <td className="py-2 px-4 font-medium text-emerald-800">+ Overtime Payment</td>
+                            <td className="py-2 px-4 font-medium text-slate-900">2. Daily Salary</td>
+                            <td className="py-2 px-4 text-slate-500">Basic ÷ {s.working_days || 30}</td>
+                            <td className="py-2 px-4 text-right font-mono font-semibold">{formatCurrency(Number(s.base_salary || 0) / Math.max(1, Number(s.working_days || 30)), currency)}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-4 font-medium text-slate-900">3–7. Attendance &amp; Leave Days</td>
+                            <td className="py-2 px-4 text-slate-500">Present: {s.present_days || 0} · Absent: {s.absent_days || 0} · Paid L: {paidLeave} · Unpaid L: {unpaidLeave} · Late Days: {s.late_days || 0}</td>
+                            <td className="py-2 px-4 text-right font-mono text-slate-600">Half: {s.half_days || 0}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-4 font-medium text-emerald-800">10–11. + Overtime Payment</td>
                             <td className="py-2 px-4 text-slate-500">{Number(s.ot_hours || 0)} hrs × {formatCurrency(s.ot_rate || 0, currency)}/hr {s.ot_manual ? '(Manual Override)' : '(Auto)'}</td>
                             <td className="py-2 px-4 text-right font-mono text-emerald-700">+{formatCurrency(s.ot_amount || 0, currency)}</td>
                           </tr>
                           <tr>
-                            <td className="py-2 px-4 font-medium text-emerald-800">+ Other Allowances</td>
+                            <td className="py-2 px-4 font-medium text-emerald-800">12. + Other Allowances</td>
                             <td className="py-2 px-4 text-slate-500">Additional allowances{Number(s.bonus || 0) > 0 ? ` · Bonus: ${formatCurrency(s.bonus, currency)}` : ''}</td>
                             <td className="py-2 px-4 text-right font-mono text-emerald-700">+{formatCurrency(Number(s.other_allowances || 0) + Number(s.bonus || 0), currency)}</td>
                           </tr>
                           <tr>
-                            <td className="py-2 px-4 font-medium text-rose-800">− Late Coming Deduction</td>
-                            <td className="py-2 px-4 text-slate-500">{Number(s.late_minutes || 0)} late min {s.late_deduction_manual ? '(Manual Override)' : `(Rate: ${Number(s.late_deduction_rate || 0).toFixed(2)}/min)`}</td>
+                            <td className="py-2 px-4 font-medium text-rose-800">8–9. − Late Coming Deduction</td>
+                            <td className="py-2 px-4 text-slate-500">{(Number(s.late_minutes || 0) / 60).toFixed(2)} hrs ({Number(s.late_minutes || 0)} min) {s.late_deduction_manual ? '(Manual Override)' : `(Auto)`}</td>
                             <td className="py-2 px-4 text-right font-mono text-rose-700">−{formatCurrency(s.late_deduction || 0, currency)}</td>
                           </tr>
                           <tr>
@@ -5860,6 +5865,13 @@ export function EmployeesView({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-lg cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" /> PDF Slip
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportSalaryStatementExcel([salDetailsData.salary], `Salary-${salDetailsData.salary.employee_code || salDetailsData.salary.employee_id}-${salDetailsData.salary.month_key || salDetailsData.salary.month_label}.xlsx`)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Excel Statement
                   </button>
                   <button
                     type="button"

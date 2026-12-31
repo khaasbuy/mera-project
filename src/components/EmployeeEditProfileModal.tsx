@@ -37,6 +37,19 @@ export function EmployeeEditProfileModal({
     emergency_contact: '',
     notes: '',
     edit_reason: '',
+    // Per-employee editable payroll settings
+    custom_policy_enabled: false,
+    working_days_per_month: '',
+    overtime_divisor: '',
+    late_deduction_divisor: '',
+    custom_schedule_enabled: false,
+    shift_start_time: '',
+    shift_end_time: '',
+    standard_working_hours: '',
+    weekly_holidays: '',
+    annual_leave_quota: '',
+    paid_leave_deducts_salary: '',
+    unpaid_leave_deducts_daily: '',
   });
   const [photoPreview, setPhotoPreview] = useState<string>('');
   const [photoChanged, setPhotoChanged] = useState<'none' | 'upload' | 'remove'>('none');
@@ -64,6 +77,18 @@ export function EmployeeEditProfileModal({
       emergency_contact: employee.emergency_contact || '',
       notes: employee.notes || '',
       edit_reason: '',
+      custom_policy_enabled: Boolean(employee.custom_policy_enabled),
+      working_days_per_month: employee.working_days_per_month != null ? String(employee.working_days_per_month) : '',
+      overtime_divisor: employee.overtime_divisor != null ? String(employee.overtime_divisor) : '',
+      late_deduction_divisor: employee.late_deduction_divisor != null ? String(employee.late_deduction_divisor) : '',
+      custom_schedule_enabled: Boolean(employee.custom_schedule_enabled),
+      shift_start_time: employee.shift_start_time || '',
+      shift_end_time: employee.shift_end_time || '',
+      standard_working_hours: employee.standard_working_hours != null ? String(employee.standard_working_hours) : '',
+      weekly_holidays: employee.weekly_holidays || '',
+      annual_leave_quota: employee.annual_leave_quota != null ? String(employee.annual_leave_quota) : '',
+      paid_leave_deducts_salary: employee.paid_leave_deducts_salary != null ? String(employee.paid_leave_deducts_salary) : '',
+      unpaid_leave_deducts_daily: employee.unpaid_leave_deducts_daily != null ? String(employee.unpaid_leave_deducts_daily) : '',
     });
     setPhotoPreview(employee.photo_data_url || '');
     setPhotoChanged('none');
@@ -102,6 +127,61 @@ export function EmployeeEditProfileModal({
         }),
       });
       let latest = profileRes.employee;
+
+      const optNum = (v: string) => (v.trim() === '' ? null : Number(v));
+      const hasPayrollOverride =
+        form.custom_policy_enabled ||
+        form.custom_schedule_enabled ||
+        form.working_days_per_month.trim() !== '' ||
+        form.overtime_divisor.trim() !== '' ||
+        form.late_deduction_divisor.trim() !== '' ||
+        form.weekly_holidays.trim() !== '' ||
+        form.annual_leave_quota.trim() !== '' ||
+        form.paid_leave_deducts_salary !== '' ||
+        form.unpaid_leave_deducts_daily !== '' ||
+        Boolean(employee.custom_policy_enabled) ||
+        Boolean(employee.custom_schedule_enabled);
+
+      if (hasPayrollOverride) {
+        const policyRes = await apiFetch<{ employee: Employee }>(`/api/employees/${employee.id}/settings`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            monthly_salary: Number(form.monthly_salary || 0),
+            salary_type: form.salary_type,
+            linked_user_id: employee.linked_user_id ?? null,
+            custom_schedule_enabled: form.custom_schedule_enabled ? 1 : 0,
+            shift_start_time: form.shift_start_time,
+            shift_end_time: form.shift_end_time,
+            break_duration_minutes: employee.break_duration_minutes ?? null,
+            grace_period_minutes: employee.grace_period_minutes ?? null,
+            standard_working_hours: optNum(form.standard_working_hours),
+            custom_policy_enabled: form.custom_policy_enabled ? 1 : 0,
+            weekly_holidays: form.weekly_holidays.trim() || null,
+            working_days_per_month: optNum(form.working_days_per_month),
+            overtime_divisor: optNum(form.overtime_divisor),
+            late_deduction_divisor: optNum(form.late_deduction_divisor),
+            paid_leave_deducts_salary: optNum(form.paid_leave_deducts_salary),
+            unpaid_leave_deducts_daily: optNum(form.unpaid_leave_deducts_daily),
+            late_deduction_mode: employee.late_deduction_mode ?? null,
+            late_rate_per_minute: employee.late_rate_per_minute ?? null,
+            late_rate_per_hour: employee.late_rate_per_hour ?? null,
+            repeated_late_count: employee.repeated_late_count ?? null,
+            repeated_late_penalty_days: employee.repeated_late_penalty_days ?? null,
+            overtime_normal_multiplier: employee.overtime_normal_multiplier ?? null,
+            overtime_holiday_multiplier: employee.overtime_holiday_multiplier ?? null,
+            overtime_normal_rate: employee.overtime_normal_rate ?? null,
+            overtime_holiday_rate: employee.overtime_holiday_rate ?? null,
+            casual_leave_quota: employee.casual_leave_quota ?? null,
+            sick_leave_quota: employee.sick_leave_quota ?? null,
+            annual_leave_quota: optNum(form.annual_leave_quota),
+            half_day_deduction_factor: employee.half_day_deduction_factor ?? null,
+            default_bonus: employee.default_bonus ?? null,
+            default_other_deduction: employee.default_other_deduction ?? null,
+            reason: form.edit_reason || 'Updated payroll settings via Edit Employee',
+          }),
+        });
+        latest = policyRes.employee;
+      }
 
       if (photoChanged === 'upload' && photoPreview) {
         const photoRes = await apiFetch<{ employee: Employee }>(`/api/employees/${employee.id}/photo`, {
@@ -355,6 +435,144 @@ export function EmployeeEditProfileModal({
               className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white"
             />
           </div>
+        </div>
+
+        {/* Editable Per-Employee Payroll Settings */}
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-semibold text-[#1B365D] dark:text-sky-300">Payroll Settings (Employee-Wise)</h4>
+              <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                Leave overrides disabled/blank to inherit global defaults (Salary ÷ 30, OT ÷ 6, Late ÷ 8).
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.custom_policy_enabled}
+                onChange={(e) => setForm((f) => ({ ...f, custom_policy_enabled: e.target.checked }))}
+                className="accent-[#1D4ED8]"
+              />
+              Enable Custom Payroll Rules
+            </label>
+          </div>
+
+          {form.custom_policy_enabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Salary Divisor (Default: 30)</label>
+                <input
+                  type="number" min={1} max={31} step={1} placeholder="30"
+                  value={form.working_days_per_month}
+                  onChange={(e) => setForm((f) => ({ ...f, working_days_per_month: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Overtime Divisor (Default: 6)</label>
+                <input
+                  type="number" min={0} max={24} step={0.5} placeholder="6"
+                  value={form.overtime_divisor}
+                  onChange={(e) => setForm((f) => ({ ...f, overtime_divisor: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Late Deduction Divisor (Default: 8)</label>
+                <input
+                  type="number" min={0.5} max={24} step={0.5} placeholder="8"
+                  value={form.late_deduction_divisor}
+                  onChange={(e) => setForm((f) => ({ ...f, late_deduction_divisor: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Weekly Holiday</label>
+                <input
+                  type="text" placeholder="Sunday"
+                  value={form.weekly_holidays}
+                  onChange={(e) => setForm((f) => ({ ...f, weekly_holidays: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Paid Leave Allowance / Yr</label>
+                <input
+                  type="number" min={0} max={365} placeholder="14"
+                  value={form.annual_leave_quota}
+                  onChange={(e) => setForm((f) => ({ ...f, annual_leave_quota: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Unpaid Leave Rule</label>
+                <select
+                  value={form.unpaid_leave_deducts_daily}
+                  onChange={(e) => setForm((f) => ({ ...f, unpaid_leave_deducts_daily: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                >
+                  <option value="">Inherit Global</option>
+                  <option value="1">Deduct 1 Daily Salary</option>
+                  <option value="0">No Deduction</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Paid Leave Rule</label>
+                <select
+                  value={form.paid_leave_deducts_salary}
+                  onChange={(e) => setForm((f) => ({ ...f, paid_leave_deducts_salary: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                >
+                  <option value="">Inherit Global</option>
+                  <option value="0">No Deduction (Paid)</option>
+                  <option value="1">Deduct Daily Salary</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.custom_schedule_enabled}
+                onChange={(e) => setForm((f) => ({ ...f, custom_schedule_enabled: e.target.checked }))}
+                className="accent-[#1D4ED8]"
+              />
+              Custom Duty Timing
+            </label>
+          </div>
+          {form.custom_schedule_enabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 mb-1">Duty Start Time</label>
+                <input
+                  type="time"
+                  value={form.shift_start_time}
+                  onChange={(e) => setForm((f) => ({ ...f, shift_start_time: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 mb-1">Duty End Time</label>
+                <input
+                  type="time"
+                  value={form.shift_end_time}
+                  onChange={(e) => setForm((f) => ({ ...f, shift_end_time: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-slate-700 mb-1">Daily Working Hours</label>
+                <input
+                  type="number" min={1} max={24} step={0.5} placeholder="8"
+                  value={form.standard_working_hours}
+                  onChange={(e) => setForm((f) => ({ ...f, standard_working_hours: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
