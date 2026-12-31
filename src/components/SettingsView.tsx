@@ -997,7 +997,7 @@ export function SettingsView({
                       <label className="inline-flex items-center gap-2 text-[13px] font-medium text-slate-700 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={(form.overtime_require_approval ?? '1') === '1'}
+                          checked={(form.overtime_require_approval ?? '0') === '1'}
                           onChange={(e) => setForm({ ...form, overtime_require_approval: e.target.checked ? '1' : '0' })}
                           className="w-4 h-4 accent-[#1D4ED8]"
                         />

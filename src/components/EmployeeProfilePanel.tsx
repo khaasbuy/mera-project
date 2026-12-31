@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   CalendarDays,
   Check,
   Clock,
@@ -31,6 +32,7 @@ import { extractGlobalPayrollSettings, resolveEmployeePolicy } from '../lib/payr
 import { EmployeeAvatar } from './EmployeeAvatar';
 import { EmployeeDocumentsTab } from './EmployeeDocumentsTab';
 import { EmployeeEditProfileModal } from './EmployeeEditProfileModal';
+import { EmployeeLedgerPanel } from './EmployeeLedgerPanel';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Dialog } from './ui/Dialog';
 import { TimePicker12Hour } from './ui/TimePicker12Hour';
@@ -51,6 +53,7 @@ const getCurrentDateISO = () => new Date().toISOString().slice(0, 10);
 
 type ProfileTab =
   | 'overview'
+  | 'ledger'
   | 'personal'
   | 'attendance'
   | 'leaves'
@@ -729,6 +732,7 @@ export function EmployeeProfilePanel({
 
   const tabs: Array<{ id: ProfileTab; label: string; icon: typeof User }> = [
     { id: 'overview', label: 'Overview', icon: User },
+    { id: 'ledger', label: 'Ledger / Hisab', icon: BookOpen },
     { id: 'personal', label: 'Personal Information', icon: IdCard },
     { id: 'attendance', label: 'Attendance', icon: Clock },
     { id: 'leaves', label: 'Leaves', icon: CalendarDays },
@@ -1038,6 +1042,16 @@ export function EmployeeProfilePanel({
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB: LEDGER / HISAB */}
+      {activeTab === 'ledger' && (
+        <EmployeeLedgerPanel
+          employee={currentEmp}
+          settings={settings}
+          canEdit={!isSelfService && (canEditSalaries || canManageEmployees || canManageAttendance)}
+          onToast={onToast}
+        />
       )}
 
       {/* TAB 2: PERSONAL INFORMATION */}

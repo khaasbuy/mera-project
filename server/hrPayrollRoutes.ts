@@ -27,6 +27,14 @@ import {
   isWeeklyHoliday,
   resolveEmployeePolicy,
 } from '../src/lib/payrollPolicy';
+import {
+  buildEmployeeDailyLedger,
+  resolveAttendanceMinutes,
+  type EmployeeLedgerAdvanceRow,
+  type EmployeeLedgerAttendanceRow,
+  type EmployeeLedgerOvertimeRow,
+  type EmployeeLedgerSalaryRow,
+} from '../src/lib/employeeLedgerMath';
 import type { Employee, LeaveBalanceSummary, UnifiedHistoryEvent } from '../src/types/erp';
 import { sanitizeEmployeeRow } from './employeeProfileRoutes';
 
@@ -218,15 +226,28 @@ function getApprovedOvertimeSummary(
   };
 }
 
-function getPendingAdvancesTotal(db: ReturnType<typeof getDb>, empId: number, monthKey: string): number {
-  const row = db
+function getPendingLedgerTotalsByType(
+  db: ReturnType<typeof getDb>,
+  empId: number,
+  monthKey: string
+): { bonus: number; deduction: number; advance: number } {
+  const rows = db
     .prepare(
-      `SELECT COALESCE(SUM(amount), 0) AS total
+      `SELECT COALESCE(entry_type, 'Advance') AS entry_type, COALESCE(SUM(amount), 0) AS total
        FROM employee_advances
-       WHERE employee_id = ? AND month_key = ? AND status = 'Approved' AND deducted_in_salary_id IS NULL`
+       WHERE employee_id = ? AND month_key = ? AND status = 'Approved' AND deducted_in_salary_id IS NULL
+       GROUP BY COALESCE(entry_type, 'Advance')`
     )
-    .get(empId, monthKey) as { total?: number } | undefined;
-  return round2(Number(row?.total || 0));
+    .all(empId, monthKey) as Array<{ entry_type: string; total: number }>;
+  let bonus = 0;
+  let deduction = 0;
+  let advance = 0;
+  for (const r of rows) {
+    if (r.entry_type === 'Bonus') bonus = round2(Number(r.total || 0));
+    else if (r.entry_type === 'Deduction') deduction = round2(Number(r.total || 0));
+    else advance = round2(Number(r.total || 0));
+  }
+  return { bonus, deduction, advance };
 }
 
 function buildEmployeePolicyPreview(
@@ -284,20 +305,37 @@ function buildEmployeePolicyPreview(
   const lateRecords = enrichedRecords.filter((r) => r.late_minutes > 0);
   const approvedOt = getApprovedOvertimeSummary(db, emp.id, monthKey, effectivePolicy.overtimeRequireApproval);
 
-  // If no explicit OT records exist for this month, fall back to attendance-derived OT hours when approval isn't strictly required
+  // Automatically include attendance-derived OT when no explicit OT records exist for the month
+  // (respecting overtime_enabled, and excluding explicitly rejected OT dates).
   const rates = computeBaseRates(emp.salary_type || globals.salaryDefaultType, effectiveBase, effectivePolicy);
+  const rejectedOtDates = new Set(
+    (
+      db
+        .prepare(
+          `SELECT ot_date FROM overtime_records
+           WHERE employee_id = ? AND ot_date BETWEEN ? AND ? AND status = 'Rejected'`
+        )
+        .all(emp.id, from, to) as Array<{ ot_date: string }>
+    ).map((r) => String(r.ot_date))
+  );
+  const nonRejectedAttOtMins = enrichedRecords
+    .filter((r) => !rejectedOtDates.has(r.attendance_date))
+    .reduce((sum, r) => sum + Number(r.overtime_minutes || 0), 0);
   const fallbackOtHours =
-    approvedOt.record_count === 0 && !effectivePolicy.overtimeRequireApproval
-      ? round2((summary.totalOvertimeMinutes || 0) / 60)
+    approvedOt.record_count === 0 && effectivePolicy.overtimeEnabled
+      ? round2(nonRejectedAttOtMins / 60)
       : 0;
   const normalOtHours = approvedOt.record_count > 0 ? approvedOt.normal_hours : fallbackOtHours;
   const holidayOtHours = approvedOt.record_count > 0 ? approvedOt.holiday_hours : 0;
   const normalOtRate = approvedOt.normal_hours > 0 && approvedOt.normal_rate > 0 ? approvedOt.normal_rate : rates.normalOtRate;
   const holidayOtRate = approvedOt.holiday_hours > 0 && approvedOt.holiday_rate > 0 ? approvedOt.holiday_rate : rates.holidayOtRate;
 
+  const pendingLedger = getPendingLedgerTotalsByType(db, emp.id, monthKey);
   const pendingAdvancesTotal = effectivePolicy.advanceAutoDeduct
-    ? getPendingAdvancesTotal(db, emp.id, monthKey)
+    ? pendingLedger.advance
     : 0;
+  const pendingBonusTotal = pendingLedger.bonus;
+  const pendingDeductionTotal = pendingLedger.deduction;
 
   const calc = computePolicySalary({
     salaryType: rates.salaryType,
@@ -316,10 +354,10 @@ function buildEmployeePolicyPreview(
     normalOtRateOverride: normalOtRate,
     holidayOtHours,
     holidayOtRateOverride: holidayOtRate,
-    bonus: effectivePolicy.defaultBonus,
+    bonus: round2(effectivePolicy.defaultBonus + pendingBonusTotal),
     otherAllowances: 0,
     advanceAmount: pendingAdvancesTotal,
-    otherDeductions: effectivePolicy.defaultOtherDeduction,
+    otherDeductions: round2(effectivePolicy.defaultOtherDeduction + pendingDeductionTotal),
     manualAdjustment: 0,
     paidAmount: 0,
   });
@@ -1340,31 +1378,35 @@ export function registerHrPayrollRoutes(router: Router): void {
       const db = getDb();
       const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(d.employee_id) as Employee | undefined;
       if (!emp) { res.status(404).json({ error: 'Employee not found' }); return; }
+      const entryType = d.entry_type || 'Advance';
       const globals = extractGlobalPayrollSettings(getSettingsMap());
-      if (!globals.advanceSalaryEnabled) {
-        res.status(400).json({ error: 'Advance salary is currently disabled in Employee Settings.' });
-        return;
-      }
-      const maxAllowed =
-        emp.salary_type === 'Monthly' && globals.advanceMaxPercent > 0
-          ? round2((Number(emp.monthly_salary || 0) * globals.advanceMaxPercent) / 100)
-          : Infinity;
-      if (d.amount > maxAllowed) {
-        res.status(400).json({ error: `Advance exceeds the configured limit of ${globals.advanceMaxPercent}% (${maxAllowed}).` });
-        return;
+      if (entryType === 'Advance') {
+        if (!globals.advanceSalaryEnabled) {
+          res.status(400).json({ error: 'Advance salary is currently disabled in Employee Settings.' });
+          return;
+        }
+        const maxAllowed =
+          emp.salary_type === 'Monthly' && globals.advanceMaxPercent > 0
+            ? round2((Number(emp.monthly_salary || 0) * globals.advanceMaxPercent) / 100)
+            : Infinity;
+        if (d.amount > maxAllowed) {
+          res.status(400).json({ error: `Advance exceeds the configured limit of ${globals.advanceMaxPercent}% (${maxAllowed}).` });
+          return;
+        }
       }
       const monthKey = isValidMonthKey(d.month_key) ? d.month_key : toMonthKey(d.advance_date);
       const actor = req.authUser?.username || 'system';
       const info = db
         .prepare(
           `INSERT INTO employee_advances (
-             employee_id, advance_date, month_key, amount, payment_method, status, reason, approved_by, created_by
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             employee_id, advance_date, month_key, entry_type, amount, payment_method, status, reason, approved_by, created_by
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           d.employee_id,
           d.advance_date,
           monthKey,
+          entryType,
           d.amount,
           d.payment_method,
           d.status,
@@ -1373,9 +1415,48 @@ export function registerHrPayrollRoutes(router: Router): void {
           actor
         );
       if (req.authUser) {
-        writeAuditLog(req.authUser, 'CREATE', 'EmployeeAdvance', `${d.employee_id}-${monthKey}`, `Issued advance ${d.amount} to ${emp.full_name} (${monthKey})`);
+        writeAuditLog(
+          req.authUser,
+          'CREATE',
+          'EmployeeAdvance',
+          `${d.employee_id}-${monthKey}`,
+          `Recorded ${entryType} ${d.amount} for ${emp.full_name} (${d.advance_date}${d.reason ? ` — ${d.reason}` : ''})`
+        );
       }
       res.status(201).json({ advance: db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(Number(info.lastInsertRowid)) });
+    }
+  );
+
+  router.put(
+    '/advances/:id',
+    requireAnyPermission(['salaries.edit', 'salaries.approve', 'employees.manage']),
+    (req: Request, res: Response) => {
+      const id = parseId(req.params.id);
+      if (!id) { res.status(400).json({ error: 'Invalid entry ID' }); return; }
+      const parsed = employeeAdvanceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid entry details.' });
+        return;
+      }
+      const db = getDb();
+      const existing = db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+      if (!existing) { res.status(404).json({ error: 'Entry not found' }); return; }
+      if (existing.deducted_in_salary_id) {
+        res.status(409).json({ error: 'Cannot edit an entry that has already been settled in payroll.' });
+        return;
+      }
+      const d = parsed.data;
+      const entryType = d.entry_type || String(existing.entry_type || 'Advance');
+      const monthKey = isValidMonthKey(d.month_key) ? d.month_key : toMonthKey(d.advance_date);
+      db.prepare(
+        `UPDATE employee_advances
+         SET advance_date = ?, month_key = ?, entry_type = ?, amount = ?, payment_method = ?, status = ?, reason = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(d.advance_date, monthKey, entryType, d.amount, d.payment_method, d.status, d.reason, id);
+      if (req.authUser) {
+        writeAuditLog(req.authUser, 'UPDATE', 'EmployeeAdvance', `${existing.employee_id}-${id}`, `Updated ${entryType} to ${d.amount} (${d.advance_date})`);
+      }
+      res.json({ advance: db.prepare(`SELECT * FROM employee_advances WHERE id = ?`).get(id) });
     }
   );
 
@@ -1397,6 +1478,230 @@ export function registerHrPayrollRoutes(router: Router): void {
         writeAuditLog(req.authUser, 'DELETE', 'EmployeeAdvance', `${existing.employee_id}-${id}`, `Deleted advance of ${Number(existing.amount)}`);
       }
       res.json({ ok: true });
+    }
+  );
+
+  // ---------------- EMPLOYEE DAILY SALARY LEDGER (ROOZ KA HISAB) ----------------
+  router.get('/employees/:id/ledger', (req: Request, res: Response) => {
+    const id = parseId(req.params.id);
+    if (!id) { res.status(400).json({ error: 'Invalid employee ID' }); return; }
+    if (!assertSelfOrPerm(req, res, id, ['employees.manage', 'attendance.manage', 'salaries.view', 'salaries.edit'])) return;
+    const rawMonth = String(req.query.month || '').trim();
+    const monthKey = isValidMonthKey(rawMonth) ? rawMonth : toMonthKey();
+    const { from, to } = getMonthDateBounds(monthKey);
+    const db = getDb();
+
+    const emp = db.prepare(`SELECT * FROM employees WHERE id = ?`).get(id) as Employee | undefined;
+    if (!emp) { res.status(404).json({ error: 'Employee not found' }); return; }
+
+    const globals = extractGlobalPayrollSettings(getSettingsMap());
+    const policy = resolveEmployeePolicy(emp, globals);
+
+    const attendance = db
+      .prepare(
+        `SELECT id, attendance_date, status, leave_type, check_in, check_out,
+                late_minutes, overtime_minutes, work_minutes, is_manual_edit, notes
+         FROM attendance_records
+         WHERE employee_id = ? AND attendance_date BETWEEN ? AND ?
+         ORDER BY attendance_date ASC`
+      )
+      .all(id, from, to) as unknown as EmployeeLedgerAttendanceRow[];
+
+    const overtimeRecords = db
+      .prepare(
+        `SELECT id, ot_date, day_type, ot_hours, ot_rate, ot_amount, source, status, notes
+         FROM overtime_records
+         WHERE employee_id = ? AND ot_date BETWEEN ? AND ?
+         ORDER BY ot_date ASC, id ASC`
+      )
+      .all(id, from, to) as unknown as EmployeeLedgerOvertimeRow[];
+
+    const advances = db
+      .prepare(
+        `SELECT id, advance_date, month_key, COALESCE(entry_type, 'Advance') AS entry_type,
+                amount, payment_method, status, reason, deducted_in_salary_id
+         FROM employee_advances
+         WHERE employee_id = ? AND (month_key = ? OR substr(advance_date, 1, 7) = ?)
+         ORDER BY advance_date ASC, id ASC`
+      )
+      .all(id, monthKey, monthKey) as unknown as EmployeeLedgerAdvanceRow[];
+
+    const salaryPayments = db
+      .prepare(
+        `SELECT id, month_key, month_label, payment_date, amount, payment_method, status, notes
+         FROM salary_payments
+         WHERE employee_id = ? AND (month_key = ? OR substr(payment_date, 1, 7) = ?)
+         ORDER BY payment_date ASC, id ASC`
+      )
+      .all(id, monthKey, monthKey) as unknown as EmployeeLedgerSalaryRow[];
+
+    const ledger = buildEmployeeDailyLedger({
+      employee: emp,
+      monthKey,
+      policy,
+      attendance,
+      overtimeRecords,
+      advances,
+      salaryPayments,
+    });
+
+    res.json({
+      employee: sanitizeEmployeeRow(emp as unknown as Record<string, unknown>, req.authUser),
+      month: monthKey,
+      month_label: ledger.summary.month_label,
+      policy: {
+        working_days: policy.workingDays,
+        standard_hours: policy.standardHours,
+        office_start: policy.officeStart,
+        office_end: policy.officeEnd,
+        grace_minutes: policy.graceMinutes,
+        late_deduction_enabled: policy.lateDeductionEnabled,
+        late_deduction_mode: policy.lateDeductionMode,
+        overtime_enabled: policy.overtimeEnabled,
+        overtime_normal_multiplier: policy.overtimeNormalMultiplier,
+        overtime_holiday_multiplier: policy.overtimeHolidayMultiplier,
+        half_day_deduction_factor: policy.halfDayDeductionFactor,
+      },
+      summary: ledger.summary,
+      entries: ledger.entries,
+    });
+  });
+
+  // ---------------- DAILY HISAB SHEET (ALL EMPLOYEES FOR ONE DATE) ----------------
+  router.get(
+    '/hr/daily-hisab',
+    requireAnyPermission(['employees.manage', 'attendance.manage', 'salaries.view', 'salaries.edit']),
+    (req: Request, res: Response) => {
+      const rawDate = String(req.query.date || '').trim();
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : new Date().toISOString().slice(0, 10);
+      const monthKey = toMonthKey(date);
+      const { from, to } = getMonthDateBounds(monthKey);
+      const db = getDb();
+      const globals = extractGlobalPayrollSettings(getSettingsMap());
+
+      const emps = db
+        .prepare(`SELECT * FROM employees WHERE is_active = 1 ORDER BY full_name ASC`)
+        .all() as unknown as Employee[];
+
+      const rows = emps.map((emp) => {
+        const policy = resolveEmployeePolicy(emp, globals);
+        const attendance = db
+          .prepare(
+            `SELECT id, attendance_date, status, leave_type, check_in, check_out,
+                    late_minutes, overtime_minutes, work_minutes, is_manual_edit, notes
+             FROM attendance_records
+             WHERE employee_id = ? AND attendance_date BETWEEN ? AND ?`
+          )
+          .all(emp.id, from, to) as unknown as EmployeeLedgerAttendanceRow[];
+        const overtimeRecords = db
+          .prepare(
+            `SELECT id, ot_date, day_type, ot_hours, ot_rate, ot_amount, source, status, notes
+             FROM overtime_records
+             WHERE employee_id = ? AND ot_date BETWEEN ? AND ?`
+          )
+          .all(emp.id, from, to) as unknown as EmployeeLedgerOvertimeRow[];
+        const advances = db
+          .prepare(
+            `SELECT id, advance_date, month_key, COALESCE(entry_type, 'Advance') AS entry_type,
+                    amount, payment_method, status, reason, deducted_in_salary_id
+             FROM employee_advances
+             WHERE employee_id = ? AND (month_key = ? OR substr(advance_date, 1, 7) = ?)`
+          )
+          .all(emp.id, monthKey, monthKey) as unknown as EmployeeLedgerAdvanceRow[];
+        const salaryPayments = db
+          .prepare(
+            `SELECT id, month_key, month_label, payment_date, amount, payment_method, status, notes
+             FROM salary_payments
+             WHERE employee_id = ? AND (month_key = ? OR substr(payment_date, 1, 7) = ?)`
+          )
+          .all(emp.id, monthKey, monthKey) as unknown as EmployeeLedgerSalaryRow[];
+
+        const ledger = buildEmployeeDailyLedger({
+          employee: emp,
+          monthKey,
+          policy,
+          attendance,
+          overtimeRecords,
+          advances,
+          salaryPayments,
+        });
+
+        const dayAtt = attendance.find((a) => String(a.attendance_date).slice(0, 10) === date) || null;
+        const dayResolved = dayAtt ? resolveAttendanceMinutes(dayAtt, policy) : null;
+        const dayEntries = ledger.entries.filter((e) => e.date === date);
+        const todayEarned = round2(
+          dayEntries.filter((e) => e.entry_type === 'Attendance').reduce((s, e) => s + e.plus, 0)
+        );
+        const todayOt = round2(
+          dayEntries.filter((e) => e.entry_type === 'Overtime').reduce((s, e) => s + e.plus, 0)
+        );
+        const todayLateCut = round2(
+          dayEntries.filter((e) => e.entry_type === 'Late Cut').reduce((s, e) => s + e.minus, 0)
+        );
+        const todayBonus = round2(
+          dayEntries.filter((e) => e.entry_type === 'Bonus').reduce((s, e) => s + e.plus, 0)
+        );
+        const todayAdvance = round2(
+          dayEntries.filter((e) => e.entry_type === 'Advance').reduce((s, e) => s + e.minus, 0)
+        );
+        const todayDeduction = round2(
+          dayEntries.filter((e) => e.entry_type === 'Deduction').reduce((s, e) => s + e.minus, 0)
+        );
+        const todayNet = round2(todayEarned + todayOt + todayBonus - todayLateCut - todayAdvance - todayDeduction);
+
+        return {
+          employee_id: emp.id,
+          employee_code: emp.employee_code,
+          full_name: emp.full_name,
+          designation: emp.designation,
+          department: emp.department,
+          salary_type: emp.salary_type,
+          monthly_salary: Number(emp.monthly_salary || 0),
+          daily_rate: ledger.summary.daily_rate,
+          hourly_rate: ledger.summary.hourly_rate,
+          per_minute_rate: ledger.summary.per_minute_rate,
+          normal_ot_rate: ledger.summary.normal_ot_rate,
+          working_days: policy.workingDays,
+          shift_start: policy.officeStart,
+          shift_end: policy.officeEnd,
+          marked: Boolean(dayAtt),
+          attendance_id: dayAtt?.id ?? null,
+          status: dayAtt?.status || '',
+          leave_type: dayAtt?.leave_type || 'None',
+          check_in: dayAtt?.check_in || '',
+          check_out: dayAtt?.check_out || '',
+          late_minutes: dayResolved?.lateMinutes ?? 0,
+          overtime_minutes: dayResolved?.overtimeMinutes ?? 0,
+          notes: dayAtt?.notes || '',
+          today_earned: todayEarned,
+          today_ot: todayOt,
+          today_late_cut: todayLateCut,
+          today_bonus: todayBonus,
+          today_advance: todayAdvance,
+          today_deduction: todayDeduction,
+          today_net: todayNet,
+          month_net_payable: ledger.summary.net_payable,
+          month_earned: ledger.summary.attendance_earned,
+          month_ot: ledger.summary.overtime_amount,
+          month_late_cut: ledger.summary.late_deduction,
+          month_advances: ledger.summary.advances_total,
+          month_paid: ledger.summary.salary_paid_total,
+        };
+      });
+
+      const totals = {
+        employees: rows.length,
+        marked: rows.filter((r) => r.marked).length,
+        today_earned: round2(rows.reduce((s, r) => s + r.today_earned, 0)),
+        today_ot: round2(rows.reduce((s, r) => s + r.today_ot, 0)),
+        today_late_cut: round2(rows.reduce((s, r) => s + r.today_late_cut, 0)),
+        today_advances: round2(rows.reduce((s, r) => s + r.today_advance, 0)),
+        today_bonus: round2(rows.reduce((s, r) => s + r.today_bonus, 0)),
+        today_net: round2(rows.reduce((s, r) => s + r.today_net, 0)),
+        month_net_payable: round2(rows.reduce((s, r) => s + r.month_net_payable, 0)),
+      };
+
+      res.json({ date, month: monthKey, month_label: monthKeyToLabel(monthKey), rows, totals });
     }
   );
 

@@ -556,6 +556,7 @@ export interface EmployeeAdvance {
   employee_name?: string;
   advance_date: string;
   month_key: string;
+  entry_type?: 'Advance' | 'Deduction' | 'Bonus';
   amount: number;
   deducted_in_salary_id: number | null;
   payment_method: string;

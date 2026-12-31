@@ -134,7 +134,7 @@ export function extractGlobalPayrollSettings(
     overtimeHolidayMultiplier: round2(toNum(settings?.overtime_holiday_multiplier, 2, 0, 10)),
     overtimeNormalRateOverride: round2(toNum(settings?.overtime_normal_rate_override, 0, 0, 1_000_000)),
     overtimeHolidayRateOverride: round2(toNum(settings?.overtime_holiday_rate_override, 0, 0, 1_000_000)),
-    overtimeRequireApproval: toBool(settings?.overtime_require_approval, true),
+    overtimeRequireApproval: toBool(settings?.overtime_require_approval, false),
     casualLeaveQuota: Math.round(toNum(settings?.leave_casual_annual_quota, 10, 0, 365)),
     sickLeaveQuota: Math.round(toNum(settings?.leave_sick_annual_quota, 8, 0, 365)),
     annualLeaveQuota: Math.round(toNum(settings?.leave_annual_quota, 14, 0, 365)),

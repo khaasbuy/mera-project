@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  Banknote,
   BookOpen,
   CalendarCheck2,
   Camera,
@@ -25,6 +26,11 @@ import {
 } from 'lucide-react';
 import { EmployeeAvatar } from './EmployeeAvatar';
 import { EmployeeProfilePanel } from './EmployeeProfilePanel';
+import {
+  DailyHisabPanel,
+  EmployeeLedgerPanel,
+  QuickLedgerEntryModal,
+} from './EmployeeLedgerPanel';
 import {
   EMPLOYMENT_STATUS_OPTIONS,
   getEmploymentStatusClasses,
@@ -4077,6 +4083,9 @@ export function EmployeesView({
   const [empStatusFilter, setEmpStatusFilter] = useState('all');
   const [empSalaryTypeFilter, setEmpSalaryTypeFilter] = useState('all');
   const [empViewMode, setEmpViewMode] = useState<'table' | 'cards'>('table');
+  const [empSubTab, setEmpSubTab] = useState<'list' | 'daily-hisab' | 'ledger'>('list');
+  const [ledgerEmp, setLedgerEmp] = useState<Employee | null>(null);
+  const [quickCashEmp, setQuickCashEmp] = useState<Employee | null>(null);
   const [salSearch, setSalSearch] = useState('');
   const [salPayStatus, setSalPayStatus] = useState('all');
   const [salFromDate, setSalFromDate] = useState('');
@@ -6545,6 +6554,67 @@ export function EmployeesView({
         </button>
       </div>
 
+      {/* Easy Employee Tabs: All Employees | Aaj ka Hisab | Employee Ledger */}
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl">
+        <button
+          type="button"
+          onClick={() => setEmpSubTab('list')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-colors ${
+            empSubTab === 'list' ? 'bg-white text-[#172554] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <UserCheck className="w-4 h-4" /> All Employees
+        </button>
+        <button
+          type="button"
+          onClick={() => setEmpSubTab('daily-hisab')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-colors ${
+            empSubTab === 'daily-hisab' ? 'bg-white text-[#1D4ED8] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <CalendarCheck2 className="w-4 h-4" /> Aaj ka Hisab (Daily)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!ledgerEmp && employees.length > 0) setLedgerEmp(employees[0]);
+            setEmpSubTab('ledger');
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-colors ${
+            empSubTab === 'ledger' ? 'bg-white text-[#1D4ED8] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <BookOpen className="w-4 h-4" /> Employee Ledger
+        </button>
+      </div>
+
+      {empSubTab === 'daily-hisab' && (
+        <DailyHisabPanel
+          settings={settings}
+          methods={methods}
+          canEdit={canEditSalaries || canManageEmployees || canManageAttendance}
+          onOpenEmployeeLedger={(empId) => {
+            const found = employees.find((e) => e.id === empId);
+            if (found) setLedgerEmp(found);
+            setEmpSubTab('ledger');
+          }}
+          onToast={onToast}
+        />
+      )}
+
+      {empSubTab === 'ledger' && (
+        <EmployeeLedgerPanel
+          employee={ledgerEmp || employees[0] || null}
+          employees={employees}
+          onSelectEmployee={(emp) => setLedgerEmp(emp)}
+          settings={settings}
+          methods={methods}
+          canEdit={canEditSalaries || canManageEmployees || canManageAttendance}
+          onToast={onToast}
+        />
+      )}
+
+      <div className={empSubTab === 'list' ? 'space-y-5' : 'hidden'}>
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col xl:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -6725,13 +6795,38 @@ export function EmployeesView({
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
+                        onClick={() => {
+                          setLedgerEmp(emp);
+                          setEmpSubTab('ledger');
+                        }}
+                        title="Open Daily Salary Ledger (Hisab)"
+                        aria-label={`Open ledger for ${emp.full_name}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span className="hidden lg:inline">Ledger</span>
+                      </button>
+                      {(canEditSalaries || canManageEmployees) && (
+                        <button
+                          type="button"
+                          onClick={() => setQuickCashEmp(emp)}
+                          title="Give Cash Advance / Bonus / Katoti"
+                          aria-label={`Give advance to ${emp.full_name}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 cursor-pointer"
+                        >
+                          <Banknote className="w-3.5 h-3.5" />
+                          <span className="hidden lg:inline">Cash</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
                         onClick={() => setProfileEmp(emp)}
                         title="View Full Employee Profile"
                         aria-label={`View profile for ${emp.full_name}`}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 cursor-pointer"
                       >
                         <UserCheck className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">View Profile</span>
+                        <span className="hidden sm:inline">Profile</span>
                       </button>
                       {canViewSalaries && (
                         <button type="button" onClick={() => void openEmployeeLateHistory(emp.id)} title="Late Deduction History" aria-label={`Late deduction history for ${emp.full_name}`} className="p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer">
@@ -6811,22 +6906,43 @@ export function EmployeesView({
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 pt-2.5 border-t border-slate-100">
+                <div className="flex items-center gap-1.5 pt-2.5 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLedgerEmp(emp);
+                      setEmpSubTab('ledger');
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Ledger
+                  </button>
+                  {(canEditSalaries || canManageEmployees) && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickCashEmp(emp)}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 cursor-pointer"
+                    >
+                      <Banknote className="w-3.5 h-3.5" />
+                      Cash
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setProfileEmp(emp)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold text-white bg-[#1B365D] hover:bg-[#142a49] cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold text-white bg-[#1B365D] hover:bg-[#142a49] cursor-pointer"
                   >
                     <UserCheck className="w-3.5 h-3.5" />
-                    View Profile
+                    Profile
                   </button>
                   <button
                     type="button"
                     onClick={() => openEditEmp(emp)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    className="p-1.5 rounded-lg text-slate-600 border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    title="Edit"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
-                    Edit
                   </button>
                 </div>
               </div>
@@ -6850,6 +6966,23 @@ export function EmployeesView({
       )}
 
       </div>
+      </div>
+
+      {quickCashEmp && (
+        <QuickLedgerEntryModal
+          open={Boolean(quickCashEmp)}
+          onClose={() => setQuickCashEmp(null)}
+          employeeId={quickCashEmp.id}
+          employeeName={quickCashEmp.full_name}
+          initialType="Advance"
+          methods={methods}
+          currency={currency}
+          onSaved={() => {
+            void load();
+          }}
+          onToast={onToast}
+        />
+      )}
 
       <FullPageForm
         open={empOpen}

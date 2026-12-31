@@ -5836,12 +5836,15 @@ export function createApiRouter(): Router {
         schedule,
         currentStatus: rec.status,
       });
+      const isManual = Number(rec.is_manual_edit || 0) === 1;
+      const storedLate = Math.max(0, Number(rec.late_minutes || 0));
+      const storedOt = Math.max(0, Number(rec.overtime_minutes || 0));
       return {
         ...rec,
-        late_minutes: metrics.lateMinutes,
+        late_minutes: isManual ? storedLate : storedLate > 0 && metrics.lateMinutes === 0 ? storedLate : metrics.lateMinutes,
         early_departure_minutes: metrics.earlyDepartureMinutes,
-        overtime_minutes: metrics.overtimeMinutes,
-        work_minutes: metrics.workMinutes,
+        overtime_minutes: isManual ? storedOt : storedOt > 0 && metrics.overtimeMinutes === 0 ? storedOt : metrics.overtimeMinutes,
+        work_minutes: metrics.workMinutes > 0 ? metrics.workMinutes : Math.max(0, Number(rec.work_minutes || 0)),
         break_minutes: metrics.breakMinutes,
       };
     });
@@ -6342,6 +6345,24 @@ export function createApiRouter(): Router {
       const resolvedLateMins = data.late_minutes !== undefined ? data.late_minutes : attendanceLateMinutes;
       const resolvedOtHours = data.ot_hours !== undefined ? data.ot_hours : attendanceOtHours;
 
+      const settingsRows = db
+        .prepare(`SELECT setting_key, setting_value FROM company_settings WHERE setting_key IN ('overtime_normal_multiplier', 'overtime_normal_rate_override', 'late_rate_per_minute', 'overtime_enabled')`)
+        .all() as Array<{ setting_key: string; setting_value: string }>;
+      const sMap: Record<string, string> = {};
+      for (const r of settingsRows) sMap[r.setting_key] = r.setting_value;
+      const otMult = Math.max(0, Number(sMap.overtime_normal_multiplier ?? 2) || 2);
+      const otOverride = Math.max(0, Number(sMap.overtime_normal_rate_override ?? 0) || 0);
+      const empRec = emp as unknown as Record<string, unknown>;
+      const customPol = Number(empRec.custom_policy_enabled || 0) === 1;
+      const effectiveOtMult = customPol && empRec.overtime_normal_multiplier != null ? Number(empRec.overtime_normal_multiplier) : otMult;
+      const effectiveOtOverride = customPol && empRec.overtime_normal_rate != null ? Number(empRec.overtime_normal_rate) : otOverride;
+      const effectiveLateOverride = customPol && empRec.late_rate_per_minute != null ? Number(empRec.late_rate_per_minute) : Math.max(0, Number(sMap.late_rate_per_minute ?? 0) || 0);
+      const baseDaily = salaryType === 'Daily' ? data.base_salary : salaryType === 'Hourly' ? data.base_salary * schedule.standardHours : data.base_salary / Math.max(1, workingDays);
+      const baseHourly = salaryType === 'Hourly' ? data.base_salary : baseDaily / Math.max(1, schedule.standardHours);
+      const autoOtRate = effectiveOtOverride > 0 ? effectiveOtOverride : Math.round(baseHourly * effectiveOtMult * 100) / 100;
+      const resolvedLateRate = data.late_deduction_rate ?? (effectiveLateOverride > 0 ? effectiveLateOverride : undefined);
+      const resolvedOtRate = data.ot_rate ?? (sMap.overtime_enabled === '0' ? 0 : autoOtRate);
+
       const adv = calculateAdvancedSalary({
         salaryType,
         baseSalary: data.base_salary,
@@ -6355,11 +6376,11 @@ export function createApiRouter(): Router {
         holidayDays: resolvedHoliday,
         hasAttendanceSync: hasAttendanceRecords || resolvedPresent > 0 || resolvedAbsent > 0 || resolvedHalf > 0 || resolvedPaidLeave > 0 || resolvedUnpaidLeave > 0 || resolvedHoliday > 0,
         lateMinutes: resolvedLateMins,
-        lateDeductionRate: data.late_deduction_rate,
+        lateDeductionRate: resolvedLateRate,
         lateDeduction: data.late_deduction,
         lateDeductionManual: data.late_deduction_manual,
         otHours: resolvedOtHours,
-        otRate: data.ot_rate,
+        otRate: resolvedOtRate,
         otAmount: data.ot_amount,
         otManual: data.ot_manual,
         leaveDeduction: data.leave_deduction,

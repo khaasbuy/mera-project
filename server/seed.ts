@@ -70,7 +70,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   overtime_holiday_multiplier: '2',
   overtime_normal_rate_override: '0',
   overtime_holiday_rate_override: '0',
-  overtime_require_approval: '1',
+  overtime_require_approval: '0',
   leave_casual_annual_quota: '10',
   leave_sick_annual_quota: '8',
   leave_annual_quota: '14',

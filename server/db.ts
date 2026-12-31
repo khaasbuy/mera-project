@@ -1200,6 +1200,9 @@ function migrateSchema(db: SQLiteDatabase): void {
     }
   }
 
+  // Support Advance, Deduction, and Bonus entries in employee daily ledger
+  addColumnIfMissing(db, 'employee_advances', 'entry_type', `TEXT NOT NULL DEFAULT 'Advance'`);
+
   // Supplier Master Tables (Settings -> Master Data -> Supplier Categories & Supplier Products)
   addColumnIfMissing(db, 'purchase_items', 'supplier_catalog_id', `INTEGER REFERENCES supplier_catalog_products(id) ON DELETE SET NULL`);
   db.exec(`
